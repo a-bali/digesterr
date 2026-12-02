@@ -973,12 +973,17 @@ func (g *Generator) fetchCommentsForHighlights(ctx context.Context, highlights [
 		case commentFetchOK:
 			highlights[i].FetchedComments = results[i].comments
 			fetched++
-		case commentFetchFailed, commentFetchNotRun:
-			// NotRun means the pass deadline expired before this highlight was
-			// even attempted. That is a highlight that asked for comments and
-			// got none, so it counts missing: silently filing it under
-			// "skipped" would reproduce the original bug's blind spot.
+		case commentFetchFailed:
 			missing++
+		case commentFetchNotRun:
+			// The pass deadline expired before this highlight got a worker slot.
+			// That is still a highlight that asked for comments and got none, so
+			// it is counted missing AND named: filing it under "skipped" would
+			// reproduce the original bug's blind spot, where the loss left no
+			// per-item trace.
+			missing++
+			genLogger.Warn("no comment fetch ran for highlight: pass deadline reached",
+				"item_id", highlights[i].ID, "feed_id", highlights[i].FeedID)
 		}
 	}
 	return fetched, missing

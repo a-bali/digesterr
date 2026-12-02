@@ -493,6 +493,21 @@ func TestCommentPassDeadlineCapsThePass(t *testing.T) {
 	if len(capture.Warns()) == 0 {
 		t.Error("no Warn line for a pass that hit its deadline")
 	}
+	// Every highlight the deadline never reached must still be NAMED. A lost
+	// highlight with no per-item trace is exactly the blind spot this change
+	// exists to close.
+	named := make(map[string]bool)
+	for _, w := range capture.Warns() {
+		if id := testutil.AttrMap(w)["item_id"]; id != "" {
+			named[id] = true
+		}
+	}
+	for _, h := range highlights {
+		id := strconv.FormatInt(h.ID, 10)
+		if !named[id] {
+			t.Errorf("no Warn named item_id=%s after the pass deadline: its lost comments left no trace", id)
+		}
+	}
 }
 
 // TestDigestCommentsSkippedForNoCommentFeedType pins that an RSS/Atom highlight
