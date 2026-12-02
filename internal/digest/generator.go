@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"regexp"
 	"sort"
@@ -84,6 +85,15 @@ type Generator struct {
 	// recordFn is called for each outbound HTTP request made during
 	// digest generation (enrichment, comment fetching). Nil means no recording.
 	recordFn func(metrics.Record)
+	// commentConcurrency bounds how many highlights' comment trees are fetched
+	// in parallel. Zero means commentFetchConcurrencyDefault. Wired from
+	// feed.comment_fetch_concurrency, the same bound the Reader stream path
+	// uses for the same kind of work (one upstream round-trip per item).
+	commentConcurrency int
+	// commentPassTimeout bounds the whole comment-fetch pass. Zero means
+	// defaultCommentPassTimeout. A field rather than a constant so tests can
+	// shrink it instead of spending the real 90 s.
+	commentPassTimeout time.Duration
 	// inFlight guards against two generations of the SAME config running at
 	// once. The scheduler fires every minute and each run gets its own
 	// goroutine, and the manual "Generate" button calls the same Generate: a
@@ -94,6 +104,34 @@ type Generator struct {
 	// Keyed by config ID, so a slow digest never blocks other configs.
 	inFlight sync.Map
 }
+
+// commentFetchConcurrencyDefault bounds parallel per-highlight comment fetches
+// when no bound is configured. It mirrors the Reader stream path's default:
+// comment fetching is network-bound (one round-trip per item), so a small
+// multiple of the SQLite writer keeps a digest responsive without crowding out
+// polling.
+const commentFetchConcurrencyDefault = 8
+
+// commentFetchAttempts is how many times one highlight's comment tree is
+// attempted before it is reported missing: one initial try plus one retry.
+// A retry is only spent on a TRANSIENT failure (transport error, timeout, 5xx,
+// 429) — a 4xx is deterministic and retrying it just delays the same outcome.
+const commentFetchAttempts = 2
+
+// commentRetryBackoff is the pause before the single retry. Small on purpose:
+// the retry exists to ride out the kind of short upstream stall that cost
+// result 81 its HN comments, not to wait out an outage.
+const commentRetryBackoff = 500 * time.Millisecond
+
+// defaultCommentPassTimeout bounds the whole comment-fetch pass, independent of
+// how many highlights there are and of the per-request client timeout. Without
+// it a stalled provider could spend (highlights × attempts × client timeout) of
+// dead time inside a generation that has no budget for it: five HN items at two
+// 10 s attempts each is 100 s of silence, and the pre-fix code spent 50 s of it.
+// The pass is always allowed to finish — items that did not complete simply carry
+// no comments, which is what the digest already handled; the timeout only caps
+// the damage.
+const defaultCommentPassTimeout = 90 * time.Second
 
 func NewGenerator(db *sql.DB, queries *store.Queries, llm llmChatter, poller *feed.Poller) *Generator {
 	return &Generator{
@@ -110,6 +148,20 @@ func NewGenerator(db *sql.DB, queries *store.Queries, llm llmChatter, poller *fe
 // during digest generation (enrichment, comment fetching).
 func (g *Generator) SetRecordFunc(fn func(metrics.Record)) {
 	g.recordFn = fn
+}
+
+// SetCommentConcurrency bounds how many highlights' comment trees are fetched
+// in parallel. Non-positive keeps the default. It shares the
+// feed.comment_fetch_concurrency setting with the Reader stream path, because
+// both do the same work: one upstream round-trip per item.
+func (g *Generator) SetCommentConcurrency(n int) {
+	g.commentConcurrency = n
+}
+
+// SetCommentPassTimeout overrides the whole-pass comment-fetch budget.
+// Non-positive keeps the default (defaultCommentPassTimeout).
+func (g *Generator) SetCommentPassTimeout(d time.Duration) {
+	g.commentPassTimeout = d
 }
 
 type digestItem struct {
@@ -314,7 +366,13 @@ func (g *Generator) Generate(ctx context.Context, cfg store.DigestConfig, llmOve
 
 	highlights, rest := g.selectHighlights(filtered)
 
-	g.fetchCommentsForHighlights(ctx, highlights, genLogger)
+	commentsFetched, commentsMissing := g.fetchCommentsForHighlights(ctx, highlights, genLogger)
+	if commentsMissing > 0 {
+		// A digest that lost a whole section's comments (production result 81,
+		// all five HN highlights) read as fully successful before this existed.
+		genLogger.Warn("digest comment fetches failed; the digest will ship without some comments",
+			"comments_fetched", commentsFetched, "comments_missing", commentsMissing, "highlights", len(highlights))
+	}
 
 	content, err := g.buildContentWithLLM(ctx, dcfg, highlights, rest, genLogger, llm)
 	if err != nil {
@@ -380,7 +438,7 @@ func (g *Generator) Generate(ctx context.Context, cfg store.DigestConfig, llmOve
 		return nil, fmt.Errorf("committing digest result: %w", err)
 	}
 
-	slog.Info("digest generated", "result_id", result.ID, "config_id", cfg.ID, "config_name", cfg.Name, "highlights", len(highlights), "items", len(rest), "duration", time.Since(start))
+	slog.Info("digest generated", "result_id", result.ID, "config_id", cfg.ID, "config_name", cfg.Name, "highlights", len(highlights), "items", len(rest), "comments_fetched", commentsFetched, "comments_missing", commentsMissing, "duration", time.Since(start))
 	return &result, nil
 }
 
@@ -847,28 +905,162 @@ func (g *Generator) selectHighlights(items []digestItem) ([]digestItem, []digest
 	return highlights, rest
 }
 
-func (g *Generator) fetchCommentsForHighlights(ctx context.Context, highlights []digestItem, genLogger *slog.Logger) {
+// fetchCommentsForHighlights fills FetchedComments on each highlight.
+//
+// Three properties matter here, all of them learned from production result 81
+// (2026-12-02), which shipped with empty top_comments on all five HN highlights
+// because one ~50 s algolia stall hit a loop that was strictly sequential, had
+// no retry, and logged its failure at Debug under LOGGING_LEVEL=info:
+//
+//  1. Concurrent. One round-trip per highlight, so a serial pass costs the SUM
+//     of every provider's stalls. Bounded fan-out makes it the slowest one
+//     instead — a stalled feed cannot spend N × timeout of a generation's time.
+//  2. Retried once, but only on a transient failure (transport error, timeout,
+//     5xx, 429). A 4xx is deterministic; retrying it only delays the same result.
+//  3. Visible. A failure is a Warn naming the item and feed. Under info level a
+//     silently missing half-digest was indistinguishable from a quiet day.
+//
+// The whole pass is additionally capped by commentPassTimeout so the pass cannot
+// outlive its budget no matter how many highlights or how slow the provider.
+// Returns how many highlights got comments and how many were left without, so
+// the caller can put both counts on the "digest generated" line.
+func (g *Generator) fetchCommentsForHighlights(ctx context.Context, highlights []digestItem, genLogger *slog.Logger) (fetched, missing int) {
+	if genLogger == nil {
+		genLogger = slog.Default()
+	}
+	if len(highlights) == 0 {
+		return 0, 0
+	}
+
+	passTimeout := g.commentPassTimeout
+	if passTimeout <= 0 {
+		passTimeout = defaultCommentPassTimeout
+	}
+	passCtx, cancel := context.WithTimeout(ctx, passTimeout)
+	defer cancel()
+
+	concurrency := g.commentConcurrency
+	if concurrency <= 0 {
+		concurrency = commentFetchConcurrencyDefault
+	}
+	if concurrency > len(highlights) {
+		concurrency = len(highlights)
+	}
+
+	// Results land in indexed slots: each worker writes a disjoint element, so
+	// no lock is needed and highlights can be filled in place afterwards.
+	results := make([]commentOutcome, len(highlights))
+
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, concurrency)
 	for i := range highlights {
-		item := &highlights[i]
-		feedObj, err := g.queries.GetFeedByID(ctx, item.FeedID)
-		if err != nil {
-			continue
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-passCtx.Done():
+				return
+			}
+			defer func() { <-sem }()
+			results[i] = g.fetchCommentsOne(passCtx, &highlights[i], genLogger)
+		}(i)
+	}
+	wg.Wait()
+
+	for i := range highlights {
+		switch results[i].state {
+		case commentFetchOK:
+			highlights[i].FetchedComments = results[i].comments
+			fetched++
+		case commentFetchFailed, commentFetchNotRun:
+			// NotRun means the pass deadline expired before this highlight was
+			// even attempted. That is a highlight that asked for comments and
+			// got none, so it counts missing: silently filing it under
+			// "skipped" would reproduce the original bug's blind spot.
+			missing++
 		}
-		cf, ok := g.commentFetchers[feedObj.Type]
-		if !ok {
-			continue
+	}
+	return fetched, missing
+}
+
+// commentOutcome is how one highlight's comment fetch ended. The states exist
+// because "no comments" and "no comments endpoint" must not be reported the same
+// way: RSS/Atom highlights legitimately carry no comments, and counting them as
+// missing would make every quiet digest look broken.
+type commentOutcome struct {
+	state    commentFetchState
+	comments []feed.Comment
+}
+
+type commentFetchState int
+
+const (
+	// commentFetchNotRun: the pass deadline expired before this highlight got a
+	// worker slot. Counted as missing — no comments were obtained.
+	commentFetchNotRun commentFetchState = iota
+	// commentFetchSkipped: this highlight has no comment source (no fetcher for
+	// its feed type, noop fetcher, or the feed vanished). Not a failure.
+	commentFetchSkipped
+	// commentFetchOK: a comment tree was fetched (possibly empty: a story with
+	// no comments yet is a real answer, not a failure).
+	commentFetchOK
+	// commentFetchFailed: the fetch was attempted and gave up. The digest ships
+	// without this highlight's comments, and that is worth a Warn.
+	commentFetchFailed
+)
+
+// fetchCommentsOne resolves the feed and comment fetcher for one highlight and
+// fetches its comment tree, retrying once on a transient failure.
+//
+// The feed lookup, the metric record and the log lines all live here so the
+// concurrent loop above stays a loop over indexes.
+func (g *Generator) fetchCommentsOne(ctx context.Context, item *digestItem, genLogger *slog.Logger) commentOutcome {
+	feedObj, err := g.queries.GetFeedByID(ctx, item.FeedID)
+	if err != nil {
+		// A feed that vanished mid-generation is not a comment failure worth a
+		// Warn; the digest still has the item and simply shows no comments.
+		genLogger.Debug("could not resolve feed for comment fetch", "item_id", item.ID, "feed_id", item.FeedID, "error", err)
+		return commentOutcome{state: commentFetchSkipped}
+	}
+	cf, ok := g.commentFetchers[feedObj.Type]
+	if !ok {
+		return commentOutcome{state: commentFetchSkipped}
+	}
+	// The noop fetcher (plain RSS/Atom) has no comment endpoint: nothing to
+	// fetch. That is a feed type with no comments, not a failed fetch.
+	if _, noop := cf.(*feed.NoopEnricher); noop {
+		return commentOutcome{state: commentFetchSkipped}
+	}
+
+	logger := genLogger.With("item_id", item.ID, "feed_id", feedObj.ID, "feed_name", feedObj.Name, "feed_type", feedObj.Type)
+
+	var (
+		comments []feed.Comment
+		lastErr  error
+		attempts int
+	)
+	for attempt := 1; attempt <= commentFetchAttempts; attempt++ {
+		if attempt > 1 {
+			select {
+			case <-ctx.Done():
+				// The pass deadline (or the caller) gave up; stop retrying.
+				goto done
+			case <-time.After(commentRetryBackoff):
+			}
 		}
+		attempts = attempt
 		fetchStart := time.Now()
 		fetchScope := metrics.NewScope()
-		comments, err := cf.FetchComments(metrics.WithScope(ctx, fetchScope), item.Item, item.Comments)
+		comments, lastErr = cf.FetchComments(metrics.WithScope(ctx, fetchScope), item.Item, item.Comments)
 		fetchBytes, fetchReqs := fetchScope.Totals()
-		// Record comment-fetch metrics.
+
 		if g.recordFn != nil {
 			errStr := ""
 			statusCode := 200
-			if err != nil {
-				errStr = err.Error()
-				statusCode = metrics.StatusFor(err)
+			if lastErr != nil {
+				errStr = lastErr.Error()
+				statusCode = metrics.StatusFor(lastErr)
 			}
 			g.recordFn(metrics.Record{
 				Timestamp:  fetchStart,
@@ -884,14 +1076,55 @@ func (g *Generator) fetchCommentsForHighlights(ctx context.Context, highlights [
 				Error:      errStr,
 			})
 		}
-		if err != nil {
-			genLogger.Debug("failed to fetch comments for highlight", "item_id", item.ID, "error", err)
-			continue
+		if lastErr == nil {
+			break
 		}
-		sort.Slice(comments, func(a, b int) bool { return comments[a].Points > comments[b].Points })
-		item.FetchedComments = comments
-		genLogger.Info("fetched comments for highlight", "item_id", item.ID, "feed_name", feedObj.Name, "url", cf.CommentTargetURL(), "count", len(comments))
+		if !commentErrorIsTransient(lastErr) || ctx.Err() != nil {
+			break
+		}
+		logger.Debug("comment fetch failed, retrying once", "attempt", attempt, "error", lastErr)
 	}
+
+done:
+	if lastErr != nil {
+		if ctx.Err() != nil {
+			// Loud, because this is what a digest that shipped without a whole
+			// section's comments looks like: the pass ran out of time.
+			logger.Warn("gave up fetching comments for highlight: pass deadline reached",
+				"error", lastErr, "attempts", attempts)
+			return commentOutcome{state: commentFetchFailed}
+		}
+		// The line the production logs were missing: at info level a failed
+		// comment fetch for an HN highlight used to leave no trace at all.
+		logger.Warn("failed to fetch comments for highlight",
+			"error", lastErr, "attempts", attempts, "url", cf.CommentTargetURL())
+		return commentOutcome{state: commentFetchFailed}
+	}
+
+	sort.Slice(comments, func(a, b int) bool { return comments[a].Points > comments[b].Points })
+	logger.Info("fetched comments for highlight", "url", cf.CommentTargetURL(), "count", len(comments))
+	return commentOutcome{state: commentFetchOK, comments: comments}
+}
+
+// commentErrorIsTransient reports whether a comment-fetch failure is worth one
+// retry. Transport errors, timeouts and 5xx/429 are transient (the provider
+// stalled or blipped); a 4xx is a deterministic answer about the request and
+// retrying it only delays the same outcome while holding the pass open.
+//
+// An error carrying no status (a transport failure) is transient by default:
+// that is exactly the timeout shape that produced result 81's empty HN half.
+func commentErrorIsTransient(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	code := metrics.StatusCodeOf(err)
+	if code == 0 {
+		return true
+	}
+	return code >= 500 || code == http.StatusTooManyRequests || code == http.StatusRequestTimeout
 }
 
 // maxContentForLLM caps the per-article content sent to the LLM to prevent

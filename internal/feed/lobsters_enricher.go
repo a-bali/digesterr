@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/time/rate"
 
+	"digesterr/internal/metrics"
 	"digesterr/internal/store"
 )
 
@@ -181,7 +182,10 @@ func (e *LobstersEnricher) FetchComments(ctx context.Context, item store.Item, m
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Lobste.rs API returned status %d for story %s", resp.StatusCode, shortID)
+		// Carry the status so metrics bucket a 4xx as 4xx, and so the digest's
+		// retry decision can tell a deterministic 4xx from a transient 5xx.
+		return nil, metrics.StatusErrorf(resp.StatusCode,
+			"Lobste.rs API returned status %d for story %s", resp.StatusCode, shortID)
 	}
 
 	var story lobstersStory

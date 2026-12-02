@@ -140,6 +140,10 @@ func NewServer(db *sql.DB, queries *store.Queries, authSvc *auth.Service, logs *
 	s.generator.SetRecordFunc(func(rec metrics.Record) {
 		s.metrics.Record(rec)
 	})
+	// Digest comment fetching does the same one-round-trip-per-item work as the
+	// Reader stream path, so it shares the same bound rather than introducing a
+	// second knob for the same thing.
+	s.generator.SetCommentConcurrency(commentFetchConcurrency(cfg))
 
 	// Data retention and provider credentials come from the merged config
 	// (defaults < config file < env < CLI flags). The expiry age is shared by
