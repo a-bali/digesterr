@@ -15,25 +15,64 @@ import (
 
 	"golang.org/x/time/rate"
 
+	"digesterr/internal/metrics"
 	"digesterr/internal/store"
 )
 
 type HNEnricher struct {
-	client      *http.Client
-	firebaseURL string
-	algoliaURL  string
+	client *http.Client
+	// commentClient issues the comment-tree request (/api/v1/items/{id}).
+	//
+	// It is a separate client from the enrichment one because the two calls have
+	// different shapes: Enrich is a Firebase /v0/item/{id}.json lookup whose
+	// response is a couple of KB, while FetchComments pulls the WHOLE comment
+	// tree from Algolia — 217-334 KB measured on live stories. Pinning both to
+	// the same 10 s budget meant a large tree on a slow link timed out for
+	// reasons that had nothing to do with the provider being down. Nil falls
+	// back to client (tests build the struct literal directly).
+	commentClient *http.Client
+	firebaseURL   string
+	algoliaURL    string
 	// limiter throttles the per-item Firebase fallback calls.
-	limiter  *rate.Limiter
-	maxHits  int // 0 = unbounded (resolve all pending items)
+	limiter *rate.Limiter
+	maxHits int // 0 = unbounded (resolve all pending items)
 }
+
+// hnCommentFetchTimeout is the budget for one comment-tree fetch. It is larger
+// than the enrichment timeout on purpose: the payload is two orders of
+// magnitude bigger, and a timeout here costs the digest its comments.
+const hnCommentFetchTimeout = 30 * time.Second
 
 func NewHNEnricher() *HNEnricher {
 	return &HNEnricher{
-		client:      &http.Client{Timeout: 10 * time.Second},
-		firebaseURL: "https://hacker-news.firebaseio.com",
-		algoliaURL:  "https://hn.algolia.com",
-		limiter:     rate.NewLimiter(defaultHNRate, defaultHNburst),
+		client:        &http.Client{Timeout: 10 * time.Second},
+		commentClient: &http.Client{Timeout: hnCommentFetchTimeout},
+		firebaseURL:   "https://hacker-news.firebaseio.com",
+		algoliaURL:    "https://hn.algolia.com",
+		limiter:       rate.NewLimiter(defaultHNRate, defaultHNburst),
 	}
+}
+
+// commentHTTPClient returns the client used for comment-tree fetches, falling
+// back to the enrichment client when none was configured.
+func (e *HNEnricher) commentHTTPClient() *http.Client {
+	if e.commentClient != nil {
+		return e.commentClient
+	}
+	return e.client
+}
+
+// SetCommentTimeout overrides the budget for one comment-tree fetch, keeping
+// it separate from the enrichment client's. Non-positive keeps the default.
+//
+// This is the seam that makes the two budgets independently testable: a test
+// can stall the comment transport and prove the comment client times out on ITS
+// budget, not the enrichment one.
+func (e *HNEnricher) SetCommentTimeout(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	e.commentHTTPClient().Timeout = d
 }
 
 // SetRateLimiter overrides the per-item call limiter (nil disables limiting).
@@ -199,7 +238,16 @@ func (e *HNEnricher) BulkEnrich(ctx context.Context, items []*store.Item) error 
 }
 
 // FetchComments fetches the comment tree from Algolia and ranks by descendant count.
-func (e *HNEnricher) setTransport(t http.RoundTripper) { e.client.Transport = t }
+func (e *HNEnricher) setTransport(t http.RoundTripper) {
+	e.client.Transport = t
+	// The comment client reaches the same two hosts; it must carry the same
+	// metrics transport or digest comment traffic disappears from
+	// GET /api/metrics — which is how result 81's five timed-out algolia calls
+	// were eventually attributed.
+	if e.commentClient != nil {
+		e.commentClient.Transport = t
+	}
+}
 func (e *HNEnricher) CommentTargetURL() string { return e.algoliaURL }
 
 func (e *HNEnricher) FetchComments(ctx context.Context, item store.Item, maxComments int) ([]Comment, error) {
@@ -214,14 +262,17 @@ func (e *HNEnricher) FetchComments(ctx context.Context, item store.Item, maxComm
 		return nil, fmt.Errorf("creating Algolia items request: %w", err)
 	}
 
-	resp, err := e.client.Do(req)
+	resp, err := e.commentHTTPClient().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetching Algolia item %d: %w", hnID, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Algolia returned status %d for item %d", resp.StatusCode, hnID)
+		// Carry the status so metrics bucket a 4xx as 4xx instead of flattening
+		// every failure to 500 — the digest's retry decision reads it too.
+		return nil, metrics.StatusErrorf(resp.StatusCode,
+			"Algolia returned status %d for item %d", resp.StatusCode, hnID)
 	}
 
 	var algoliaResp struct {
