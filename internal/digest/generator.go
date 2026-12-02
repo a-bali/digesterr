@@ -797,26 +797,39 @@ func (g *Generator) enrichAndExtractItems(ctx context.Context, items []digestIte
 	}
 }
 
-// filterByMinScore drops items whose generation-time score is below the
-// configured threshold. minScore <= 0 disables filtering. Items whose feed
-// does not produce scores (plain RSS/Atom — no enricher or a NoopEnricher)
-// have no score data and always pass. Scores are compared after
-// enrichAndExtractItems refreshed them, so the threshold applies to the
-// freshest score available at generation time.
-// resolveFeedTypes resolves each distinct feed ID to its type with one query
-// per distinct feed (not per item), caching the result for the generation run.
-func (g *Generator) resolveFeedTypes(ctx context.Context, items []digestItem) map[int64]string {
-	types := make(map[int64]string)
+// feedIdentity is the pair of feed attributes digest code needs when it has an
+// item and no feed row: which provider it came from, and how to name it in a
+// log line a human will read.
+type feedIdentity struct {
+	Type string
+	Name string
+}
+
+// resolveFeedInfos resolves each distinct feed ID once for the whole set of
+// items, returning its identity. It is the single-lookup form of
+// resolveFeedTypes, used by paths that also name the feed in their output.
+func (g *Generator) resolveFeedInfos(ctx context.Context, items []digestItem) map[int64]feedIdentity {
+	infos := make(map[int64]feedIdentity)
 	for _, it := range items {
-		if _, ok := types[it.FeedID]; ok {
+		if _, ok := infos[it.FeedID]; ok {
 			continue
 		}
 		feedObj, err := g.queries.GetFeedByID(ctx, it.FeedID)
 		if err != nil || feedObj.ID == 0 {
-			types[it.FeedID] = ""
+			infos[it.FeedID] = feedIdentity{}
 			continue
 		}
-		types[it.FeedID] = feedObj.Type
+		infos[it.FeedID] = feedIdentity{Type: feedObj.Type, Name: feedObj.Name}
+	}
+	return infos
+}
+
+// resolveFeedTypes resolves each distinct feed ID to its type with one query
+// per distinct feed (not per item), caching the result for the generation run.
+func (g *Generator) resolveFeedTypes(ctx context.Context, items []digestItem) map[int64]string {
+	types := make(map[int64]string)
+	for id, info := range g.resolveFeedInfos(ctx, items) {
+		types[id] = info.Type
 	}
 	return types
 }
@@ -839,6 +852,12 @@ func (g *Generator) feedExtractsContent(ctx context.Context, feedID int64, feedT
 	return v, nil
 }
 
+// filterByMinScore drops items whose generation-time score is below the
+// configured threshold. minScore <= 0 disables filtering. Items whose feed
+// does not produce scores (plain RSS/Atom — no enricher or a NoopEnricher)
+// have no score data and always pass. Scores are compared after
+// enrichAndExtractItems refreshed them, so the threshold applies to the
+// freshest score available at generation time.
 func (g *Generator) filterByMinScore(ctx context.Context, items []digestItem, minScore int, genLogger *slog.Logger) []digestItem {
 	if minScore <= 0 || len(items) == 0 {
 		return items
@@ -919,6 +938,12 @@ func (g *Generator) selectHighlights(items []digestItem) ([]digestItem, []digest
 //     5xx, 429). A 4xx is deterministic; retrying it only delays the same result.
 //  3. Visible. A failure is a Warn naming the item and feed. Under info level a
 //     silently missing half-digest was indistinguishable from a quiet day.
+//  4. Fair across feeds. A bounded fan-out is not enough: slots are handed to
+//     whichever goroutine asks first, so one stalled provider can hold every
+//     slot for the whole pass and the HEALTHY sections are then the ones left
+//     "not run" when the deadline lands — result 81's symptom arriving through
+//     queueing instead of latency. Each feed therefore gets its own share of
+//     slots, so a section that stalls cannot take another section's.
 //
 // The whole pass is additionally capped by commentPassTimeout so the pass cannot
 // outlive its budget no matter how many highlights or how slow the provider.
@@ -947,23 +972,63 @@ func (g *Generator) fetchCommentsForHighlights(ctx context.Context, highlights [
 		concurrency = len(highlights)
 	}
 
+	// Feeds are resolved once, up front, on one goroutine. Doing the lookup
+	// inside each worker put N concurrent GetFeedByID calls on a pool that is
+	// a single SQLite connection in production, and — worse — it left the
+	// dispatch order blind to which highlights belonged to the same provider,
+	// so fairness could not be arranged at all.
+	feedInfos := g.resolveFeedInfos(ctx, highlights)
+
+	// Slots are granted per feed, and a single feed is never allowed more than
+	// its share of the total budget. perFeedCap >= 1 is the invariant that
+	// matters: every section that has work can always get a slot, so no section
+	// can be kept waiting by another section's stalled provider until the pass
+	// deadline files it as missing.
+	distinctFeeds := 0
+	seenFeed := make(map[int64]bool, 4)
+	for _, h := range highlights {
+		if !seenFeed[h.FeedID] {
+			seenFeed[h.FeedID] = true
+			distinctFeeds++
+		}
+	}
+	perFeedCap := concurrency / distinctFeeds
+	if perFeedCap < 1 {
+		perFeedCap = 1
+	}
+	feedSems := make(map[int64]chan struct{}, distinctFeeds)
+	for fid := range seenFeed {
+		feedSems[fid] = make(chan struct{}, perFeedCap)
+	}
+
 	// Results land in indexed slots: each worker writes a disjoint element, so
 	// no lock is needed and highlights can be filled in place afterwards.
 	results := make([]commentOutcome, len(highlights))
 
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, concurrency)
-	for i := range highlights {
+	for _, i := range fairDispatchOrder(highlights) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
+			// Feed slot first, then the global one. The order is fixed, so no
+			// two workers can wait on each other's slot and deadlock; a worker
+			// holding a feed slot only ever waits for a globally free one, which
+			// is released by a worker that needs nothing else.
+			feedSem := feedSems[highlights[i].FeedID]
+			select {
+			case feedSem <- struct{}{}:
+			case <-passCtx.Done():
+				return
+			}
+			defer func() { <-feedSem }()
 			select {
 			case sem <- struct{}{}:
 			case <-passCtx.Done():
 				return
 			}
 			defer func() { <-sem }()
-			results[i] = g.fetchCommentsOne(passCtx, &highlights[i], genLogger)
+			results[i] = g.fetchCommentsOne(passCtx, &highlights[i], feedInfos[highlights[i].FeedID], genLogger)
 		}(i)
 	}
 	wg.Wait()
@@ -1015,20 +1080,61 @@ const (
 	commentFetchFailed
 )
 
-// fetchCommentsOne resolves the feed and comment fetcher for one highlight and
-// fetches its comment tree, retrying once on a transient failure.
+// fairDispatchOrder returns the highlight indexes to dispatch, spreading work
+// across feeds instead of taking the score-ordered list as it comes: one round
+// per feed, then the next.
 //
-// The feed lookup, the metric record and the log lines all live here so the
-// concurrent loop above stays a loop over indexes.
-func (g *Generator) fetchCommentsOne(ctx context.Context, item *digestItem, genLogger *slog.Logger) commentOutcome {
-	feedObj, err := g.queries.GetFeedByID(ctx, item.FeedID)
-	if err != nil {
+// Fairness itself is enforced by the per-feed slot cap in
+// fetchCommentsForHighlights — ordering alone cannot promise anything, because
+// goroutines take their slots in whatever order they happen to be scheduled.
+// What this adds is breadth: when the pass is cut short, the work that completed
+// is every section's first highlight rather than one section's, which is the
+// more useful half of a digest.
+func fairDispatchOrder(highlights []digestItem) []int {
+	order := make([]int, 0, len(highlights))
+	byFeed := make(map[int64][]int, 4)
+	// Feed order is the first appearance of each feed, so the highest-scoring
+	// section still leads; only the interleaving is changed.
+	feeds := make([]int64, 0, 4)
+	for i, h := range highlights {
+		if _, seen := byFeed[h.FeedID]; !seen {
+			feeds = append(feeds, h.FeedID)
+		}
+		byFeed[h.FeedID] = append(byFeed[h.FeedID], i)
+	}
+	for round := 0; ; round++ {
+		appended := false
+		for _, fid := range feeds {
+			idx := byFeed[fid]
+			if round >= len(idx) {
+				continue
+			}
+			order = append(order, idx[round])
+			appended = true
+		}
+		if !appended {
+			return order
+		}
+	}
+}
+
+// fetchCommentsOne resolves the comment fetcher for one highlight and fetches
+// its comment tree, retrying once on a transient failure.
+//
+// The feed identity is passed in, already resolved: the caller does the single
+// lookup pass for every highlight, so this needs no database access and can run
+// on the concurrent workers safely.
+//
+// The metric record and the log lines live here so the concurrent loop above
+// stays a loop over indexes.
+func (g *Generator) fetchCommentsOne(ctx context.Context, item *digestItem, feedInfo feedIdentity, genLogger *slog.Logger) commentOutcome {
+	if feedInfo.Type == "" {
 		// A feed that vanished mid-generation is not a comment failure worth a
 		// Warn; the digest still has the item and simply shows no comments.
-		genLogger.Debug("could not resolve feed for comment fetch", "item_id", item.ID, "feed_id", item.FeedID, "error", err)
+		genLogger.Debug("could not resolve feed for comment fetch", "item_id", item.ID, "feed_id", item.FeedID)
 		return commentOutcome{state: commentFetchSkipped}
 	}
-	cf, ok := g.commentFetchers[feedObj.Type]
+	cf, ok := g.commentFetchers[feedInfo.Type]
 	if !ok {
 		return commentOutcome{state: commentFetchSkipped}
 	}
@@ -1038,7 +1144,7 @@ func (g *Generator) fetchCommentsOne(ctx context.Context, item *digestItem, genL
 		return commentOutcome{state: commentFetchSkipped}
 	}
 
-	logger := genLogger.With("item_id", item.ID, "feed_id", feedObj.ID, "feed_name", feedObj.Name, "feed_type", feedObj.Type)
+	logger := genLogger.With("item_id", item.ID, "feed_id", item.FeedID, "feed_name", feedInfo.Name, "feed_type", feedInfo.Type)
 
 	var (
 		comments []feed.Comment
@@ -1075,9 +1181,9 @@ func (g *Generator) fetchCommentsOne(ctx context.Context, item *digestItem, genL
 				Requests:   fetchReqs,
 				DurationMs: time.Since(fetchStart).Milliseconds(),
 				Reason:     "enrichment",
-				FeedID:     feedObj.ID,
-				FeedName:   feedObj.Name,
-				FeedType:   feedObj.Type,
+				FeedID:     item.FeedID,
+				FeedName:   feedInfo.Name,
+				FeedType:   feedInfo.Type,
 				Error:      errStr,
 			})
 		}

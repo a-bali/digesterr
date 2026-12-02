@@ -128,6 +128,89 @@ func TestCommentPassRespectsConcurrencyBound(t *testing.T) {
 	}
 }
 
+// TestCommentPassFairAcrossFeeds pins the property the first version of the
+// fan-out fix missed: a bounded pass over a score-ordered highlight list lets
+// one stalled provider occupy every slot, so when the pass deadline arrives it
+// is the HEALTHY sections that were never started. That is production result
+// 81's symptom (one section blanked) reached through queueing instead of
+// latency, and it is invisible to a test that only checks one feed.
+//
+// No wall-clock threshold: the healthy fetcher answers instantly and the stalled
+// one never answers within the budget, so the outcome is decided by dispatch
+// order alone. Under score order the five HN highlights (higher scores) start
+// first and hold both slots until the deadline; under fair order every Lobsters
+// highlight is dispatched before the second HN one.
+func TestCommentPassFairAcrossFeeds(t *testing.T) {
+	_, queries, cleanup := setupDigestTest(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	_, hnFeed := digestTestFeed(t, queries, "hn", "HN-stalled")
+	_, lobstersFeed := digestTestFeed(t, queries, "lobsters", "Lobsters-healthy")
+
+	highlights := make([]digestItem, 0, 8)
+	for i := 0; i < 5; i++ {
+		highlights = append(highlights, digestItem{
+			Item:       createDigestItem(t, queries, hnFeed.ID, fmt.Sprintf("hn-stall-%d", i), int64(900+i)),
+			Highlights: 1, Comments: 10,
+		})
+	}
+	for i := 0; i < 3; i++ {
+		highlights = append(highlights, digestItem{
+			Item:       createDigestItem(t, queries, lobstersFeed.ID, fmt.Sprintf("lob-ok-%d", i), int64(100+i)),
+			Highlights: 1, Comments: 10,
+		})
+	}
+
+	gen := &Generator{
+		queries: queries,
+		commentFetchers: map[string]feed.CommentFetcher{
+			"hn":       &blockingCommentFetcher{},
+			"lobsters": &fakeCommentFetcher{},
+		},
+		commentConcurrency: 2,
+		commentPassTimeout: 500 * time.Millisecond,
+	}
+
+	fetched, missing := gen.fetchCommentsForHighlights(ctx, highlights, slog.Default())
+
+	if fetched != 3 {
+		t.Errorf("fetched = %d, want 3 (every healthy Lobsters highlight)", fetched)
+	}
+	if missing != 5 {
+		t.Errorf("missing = %d, want 5 (only the stalled HN highlights)", missing)
+	}
+	for _, h := range highlights[5:] {
+		if len(h.FetchedComments) == 0 {
+			t.Errorf("Lobsters highlight %d lost its comments because a stalled HN section took every worker slot", h.ID)
+		}
+	}
+}
+
+// TestFairDispatchOrderInterleavesFeeds is the unit-level guard on the ordering
+// rule, independent of timing: each feed's nth highlight is dispatched only
+// after every other feed's (n-1)th.
+func TestFairDispatchOrderInterleavesFeeds(t *testing.T) {
+	highlights := []digestItem{
+		{Item: store.Item{FeedID: 1}},
+		{Item: store.Item{FeedID: 1}},
+		{Item: store.Item{FeedID: 1}},
+		{Item: store.Item{FeedID: 2}},
+		{Item: store.Item{FeedID: 2}},
+	}
+	got := fairDispatchOrder(highlights)
+	want := []int{0, 3, 1, 4, 2}
+
+	if len(got) != len(want) {
+		t.Fatalf("dispatch order = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("dispatch order = %v, want %v", got, want)
+		}
+	}
+}
+
 // TestCommentPassCountsSkippedSeparatelyFromFailed guards the distinction the
 // digest-generated line depends on: a feed with no comment source must not be
 // counted as "missing", or every digest containing a plain RSS feed would look
