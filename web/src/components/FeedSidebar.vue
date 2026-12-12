@@ -4,12 +4,13 @@ import { toastSuccess, toastError } from '../lib/toast'
 import { scopeActionLabel, scopeEmptyLabel } from '../lib/markAllRead'
 import { useFeedStore } from '../stores/feed'
 import { useDigestStore } from '../stores/digest'
+import { useSidebarStore } from '../stores/sidebar'
 import { feedApi } from '../services/api'
 import { feedUrlFor, emailAddressFor } from '../lib/feeds'
 import { absoluteTime } from '../lib/format'
 import type { DigestConfig, Feed } from '../types/api'
 import { useRoute } from 'vue-router'
-import { BookmarkCheck, Plus, MessageSquare, Rss, Settings, Sparkles, ChevronDown, Check } from 'lucide-vue-next'
+import { BookmarkCheck, Plus, MessageSquare, Rss, Settings, Sparkles, ChevronDown, Check, Funnel } from 'lucide-vue-next'
 import FeedRow from './FeedRow.vue'
 import FeedDialog from './FeedDialog.vue'
 import DigestDialog from './DigestDialog.vue'
@@ -34,6 +35,7 @@ const emit = defineEmits<{
 
 const feedStore = useFeedStore()
 const digestStore = useDigestStore()
+const sidebarStore = useSidebarStore()
 const route = useRoute()
 
 const refreshingFeeds = ref(new Set<number>())
@@ -240,6 +242,49 @@ const sortedCategoryNames = computed(() => {
   return [...names].sort((a, b) => a.localeCompare(b))
 })
 
+// ---- Unread-only view ----
+// A `undefined` count means "not loaded yet", NOT zero: /unread-counts and
+// /digest-unread-counts are separate requests, and the sidebar renders before
+// they land. Treating unknown as zero would blank the whole list on first paint
+// and, worse, leave it blank for good after a failed counts call — the user
+// cannot tell "nothing unread" from "we could not ask". So an unknown count
+// keeps its row visible; only an explicit 0 hides it. Same rule the dimming
+// below already uses.
+function feedHasUnread(f: Feed) {
+  const n = feedStore.unreadCounts[f.id]
+  return n === undefined || n > 0
+}
+function digestHasUnread(id: number) {
+  const n = digestStore.unreadCounts[id]
+  return n === undefined || n > 0
+}
+
+const visibleUncategorizedFeeds = computed(() =>
+  sidebarStore.unreadOnly ? uncategorizedFeeds.value.filter(feedHasUnread) : uncategorizedFeeds.value)
+
+function feedsInCategory(name: string) {
+  const feeds = feedStore.feeds.filter(f => f.category === name)
+  return sidebarStore.unreadOnly ? feeds.filter(feedHasUnread) : feeds
+}
+
+// A category with nothing unread is not listed at all in unread mode, which is
+// what removes its header, its total and its rows in one step.
+const visibleCategoryNames = computed(() => {
+  const names = sortedCategoryNames.value
+  return sidebarStore.unreadOnly ? names.filter(name => feedsInCategory(name).length > 0) : names
+})
+
+const visibleDigestConfigs = computed(() =>
+  sidebarStore.unreadOnly ? digestStore.configs.filter(cfg => digestHasUnread(cfg.id)) : digestStore.configs)
+
+// Sections follow their rows: in unread mode a section with nothing in it goes
+// away too. Both section headers own the only "+" buttons, so in unread mode
+// those buttons are reachable by switching the filter back to "all" — the filter
+// toggle sits on the first row, one click away.
+const showDigestsSection = computed(() => !sidebarStore.unreadOnly || visibleDigestConfigs.value.length > 0)
+const showFeedsSection = computed(() =>
+  !sidebarStore.unreadOnly || visibleUncategorizedFeeds.value.length > 0 || visibleCategoryNames.value.length > 0)
+
 function toggleCategory(name: string) {
   if (collapsedCategories.has(name)) collapsedCategories.delete(name)
   else collapsedCategories.add(name)
@@ -268,33 +313,60 @@ const categoryUnreadCounts = computed(() => {
 <template>
   <nav aria-label="Feeds">
   <div>
-    <!-- Saved -->
-    <button class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent/10 transition-colors mb-3" :class="{ 'bg-accent/10 font-medium text-accent': route.path === '/saved' }" @click="emit('showSaved')">
-      <BookmarkCheck class="size-3.5 shrink-0 text-accent" />
-      <span class="truncate">Saved items</span>
-      <!-- Solid like the unread pills, at a dimmed accent — same shape and size,
-           so it stays one family while a saved count is not mistaken for an
-           unread tally. A hollow outline was tried first and was barely visible.
+    <!-- Unread-only filter: an icon at the right end of the FIRST row (Saved
+         items), so it costs no vertical space of its own.
+         ONE glyph, not an eye/eye-off pair: at 16px an eye-off is not legible —
+         it reads as "a circle with a slash", which is what a first attempt with
+         eye/eye-off actually looked like on screen. A funnel reads as a filter at
+         any size, the accent tint marks that a filter is ON (the only state cue),
+         and the tooltip states the ACTION, the convention the header's layout
+         toggle follows. Persisted in localStorage by the sidebar store, like the
+         layout setting. -->
+    <div class="flex items-center gap-1 mb-3">
+      <!-- flex-1 (not w-full): the toggle shares this row, so the Saved button
+           takes the space that is left and its own hover surface stays distinct
+           from the toggle's. -->
+      <button class="flex flex-1 min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent/10 transition-colors" :class="{ 'bg-accent/10 font-medium text-accent': route.path === '/saved' }" @click="emit('showSaved')">
+        <BookmarkCheck class="size-3.5 shrink-0 text-accent" />
+        <span class="truncate">Saved items</span>
+        <!-- Solid like the unread pills, at a dimmed accent — same shape and size,
+             so it stays one family while a saved count is not mistaken for an
+             unread tally. A hollow outline was tried first and was barely visible.
 
-           The text colour is mode-aware because the dimmed fill inverts: white
-           on accent/60 measures 6.27:1 in dark but only 2.18:1 in light (worse
-           than the full pill's 3.64:1, so white would defeat the dim); the
-           foreground colour gives 8.18:1 light / 2.85:1 dark. Pairing each mode
-           with the text that stays legible on its own fill keeps both above the
-           unread pill's baseline. -->
-      <span
-        v-if="feedStore.savedCount > 0"
-        data-testid="saved-count"
-        class="text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-accent/60 text-foreground dark:text-accent-foreground ml-1.5"
-        :title="`${feedStore.savedCount} saved item${feedStore.savedCount === 1 ? '' : 's'}`"
-      >{{ feedStore.savedCount }}</span>
-    </button>
+             The text colour is mode-aware because the dimmed fill inverts: white
+             on accent/60 measures 6.27:1 in dark but only 2.18:1 in light (worse
+             than the full pill's 3.64:1, so white would defeat the dim); the
+             foreground colour gives 8.18:1 light / 2.85:1 dark. Pairing each mode
+             with the text that stays legible on its own fill keeps both above the
+             unread pill's baseline. -->
+        <span
+          v-if="feedStore.savedCount > 0"
+          data-testid="saved-count"
+          class="text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-accent/60 text-foreground dark:text-accent-foreground ml-1.5"
+          :title="`${feedStore.savedCount} saved item${feedStore.savedCount === 1 ? '' : 's'}`"
+        >{{ feedStore.savedCount }}</span>
+      </button>
+      <button
+        type="button"
+        class="shrink-0 p-1 rounded-md transition-colors"
+        :class="sidebarStore.unreadOnly
+          ? 'text-accent bg-accent/10'
+          : 'text-muted-foreground hover:bg-accent/10 hover:text-foreground'"
+        :title="sidebarStore.unreadOnly ? 'Showing unread only — show all feeds and digests' : 'Showing all feeds and digests — show unread only'"
+        :aria-label="sidebarStore.unreadOnly ? 'Showing unread only. Show all feeds and digests' : 'Showing all feeds and digests. Show unread only'"
+        :aria-pressed="sidebarStore.unreadOnly"
+        data-sidebar-unread-toggle
+        @click="sidebarStore.toggleUnreadOnly()"
+      >
+        <Funnel class="size-4" />
+      </button>
+    </div>
 
     <!-- Digests. The wrapper carries no horizontal padding: the header button's
          own px-2 is what puts the icon at x=20 and the label at x=42, the same
          line as the Saved row above and the Feeds row below. All three icons
          are size-3.5 (14px) with gap-2, so the labels share one text column. -->
-    <div class="group/section flex items-center justify-between mb-2">
+    <div v-if="showDigestsSection" class="group/section flex items-center justify-between mb-2">
       <button
         class="flex items-center gap-2 text-xs font-semibold text-muted-foreground uppercase rounded-md px-2 py-1.5 hover:bg-accent/10 transition-colors cursor-pointer w-full"
         :class="{ 'text-accent bg-accent/10': digestStore.showingAllDigests }"
@@ -324,9 +396,9 @@ const categoryUnreadCounts = computed(() => {
         <Plus class="size-3.5" />
       </button>
     </div>
-    <div class="space-y-0.5 mb-3 pl-3">
+    <div v-if="showDigestsSection" class="space-y-0.5 mb-3 pl-3">
       <div
-        v-for="cfg in digestStore.configs" :key="cfg.id"
+        v-for="cfg in visibleDigestConfigs" :key="cfg.id"
         class="group flex items-center w-full rounded-md px-2 py-1.5 text-sm hover:bg-accent/10 transition-colors cursor-pointer"
         :class="digestStore.activeConfigId === cfg.id ? 'bg-accent/10 font-medium text-accent' : ''"
         @click="emit('selectDigestConfig', cfg.id)"
@@ -373,7 +445,7 @@ const categoryUnreadCounts = computed(() => {
     </div>
 
     <!-- Feeds. Same wrapper treatment as Digests above — see that comment. -->
-    <div class="group/section flex items-center justify-between mb-2">
+    <div v-if="showFeedsSection" class="group/section flex items-center justify-between mb-2">
       <button
         class="flex items-center gap-2 text-xs font-semibold text-muted-foreground uppercase rounded-md px-2 py-1.5 hover:bg-accent/10 transition-colors cursor-pointer w-full"
         :class="{ 'text-accent bg-accent/10': feedStore.activeSection === 'feeds' }"
@@ -404,9 +476,9 @@ const categoryUnreadCounts = computed(() => {
       </button>
     </div>
 
-    <div v-if="uncategorizedFeeds.length" class="mb-3 pl-3">
+    <div v-if="visibleUncategorizedFeeds.length" class="mb-3 pl-3">
       <FeedRow
-        v-for="feed in uncategorizedFeeds" :key="feed.id"
+        v-for="feed in visibleUncategorizedFeeds" :key="feed.id"
         :feed="feed" :refreshing="refreshingFeeds.has(feed.id)"
         @select="emit('selectFeed', $event)"
         @edit="editingFeed = $event; showEditFeed = true"
@@ -415,7 +487,7 @@ const categoryUnreadCounts = computed(() => {
       />
     </div>
 
-    <div v-for="catName in sortedCategoryNames" :key="catName" class="mb-3 pl-3">
+    <div v-for="catName in visibleCategoryNames" :key="catName" class="mb-3 pl-3">
       <div class="group/cat flex items-center justify-between">
         <button
           class="flex w-full items-center gap-2 text-[10px] font-semibold uppercase mb-1 transition-colors px-2 py-1.5 rounded-md hover:bg-accent/10 cursor-pointer"
@@ -447,7 +519,7 @@ const categoryUnreadCounts = computed(() => {
       <template v-if="!collapsedCategories.has(catName)">
         <div class="pl-3">
           <FeedRow
-            v-for="feed in feedStore.feeds.filter(f => f.category === catName)" :key="feed.id"
+            v-for="feed in feedsInCategory(catName)" :key="feed.id"
             :feed="feed" :refreshing="refreshingFeeds.has(feed.id)"
             @select="emit('selectFeed', $event)"
             @edit="editingFeed = $event; showEditFeed = true"
