@@ -775,8 +775,13 @@ func (g *Generator) enrichAndExtractItems(ctx context.Context, items []digestIte
 					ID:      item.ID,
 					Content: item.Content,
 					// The enricher replaced the body, so the reading time has to
-					// be re-measured from the new one (see feed.VisibleWords).
-					WordCount: wordCountPtr(feed.VisibleWords(item.Content, "", "")),
+					// be re-measured — through the same rule the row display
+					// uses (see feed.VisibleWords): an item whose extraction is
+					// already 'done' still SHOWS the extracted body, so counting
+					// the new feed body alone would store a count for a body the
+					// reader never sees. The poller's equivalent write passes the
+					// extraction state for exactly this reason.
+					WordCount: wordCountPtr(feed.VisibleWords(item.Content, item.ExtractContent, item.ExtractStatus)),
 				})
 			}
 		}

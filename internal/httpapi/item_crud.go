@@ -8,6 +8,16 @@ import (
 	"digesterr/internal/store"
 )
 
+// wordCountPtr returns the address of a word count, for the nullable
+// items.word_count column (sqlc maps it to *int64; see sqlc.yaml's override).
+// A word count is always a measured VALUE, so a pointer here is never NULL: the
+// distinction the column cares about is "measured" vs "not measured", and every
+// caller that writes a body has measured one.
+func wordCountPtr(n int) *int64 {
+	v := int64(n)
+	return &v
+}
+
 type updateItemStatusRequest struct {
 	Status string `json:"status"`
 	// Saved is a flag, not a status: it is orthogonal to read state, so
@@ -129,12 +139,21 @@ func (s *Server) handleExtractItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Set pending immediately, preserve existing content for history
+	// Set pending immediately, preserve existing content for history.
+	//
+	// word_count is re-measured here even though the body is unchanged: marking
+	// the extraction 'pending' switches the reader's body back to `content`
+	// (VisibleWords only trusts a 'done' extraction with a non-empty body), so
+	// the count has to follow it in the same statement. Omitting it would write
+	// NULL — "never measured" — which blanks the row's reading time, makes every
+	// digest linking this item report no estimate at all, and requeues the row
+	// for the backfill pass on the next poll.
 	item, err = s.queries.UpdateItemExtraction(r.Context(), store.UpdateItemExtractionParams{
 		ID:             id,
 		ExtractContent: item.ExtractContent,
 		ExtractStatus:  "pending",
 		ExtractRetries: item.ExtractRetries,
+		WordCount:      wordCountPtr(feed.VisibleWords(item.Content, "", "")),
 	})
 	if err != nil {
 		writeServerError(w, "failed to set extraction status", err)

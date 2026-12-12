@@ -64,7 +64,7 @@ func TestItemListsCarryWordCount(t *testing.T) {
 	}
 
 	type row struct {
-		ID        int64       `json:"id"`
+		ID        int64  `json:"id"`
 		WordCount *int64 `json:"word_count"`
 	}
 
@@ -209,6 +209,67 @@ func TestDeletingExtractionRemeasuresWordCount(t *testing.T) {
 	}
 	if stored.WordCount == nil || *stored.WordCount != 5 {
 		t.Errorf("word_count = %v after deleting the extraction, want 5 (the feed body)", stored.WordCount)
+	}
+}
+
+// Re-requesting an extraction sets the status to 'pending' before the background
+// fetch runs, and 'pending' is not 'done' — so the reader's body falls back to
+// the feed content and the count must be re-measured from it in that same write.
+//
+// The failure this pins is silent and self-inflicted: leaving word_count out of
+// the pending write stores NULL, which the row renders as no label, which the
+// digest list reads as "some linked item is unmeasured" and therefore reports no
+// estimate at all — and which requeues the row for the backfill pass, so the
+// poller redoes work for every re-extraction the user requests.
+func TestReextractingKeepsWordCountMeasured(t *testing.T) {
+	server, queries := setupTestServer(t)
+	user := createTestUser(t, queries, "reextractcount@example.com", "password123")
+	token := getTestToken(t, server.auth, &user)
+
+	feedRow, err := queries.CreateFeed(t.Context(), store.CreateFeedParams{
+		UserID: user.ID, Type: "rss", Name: "Re-extract Feed", Url: "https://example.com/reextract",
+		Config: "{}", Status: "active", ExtractContent: 1,
+	})
+	if err != nil {
+		t.Fatalf("create feed: %v", err)
+	}
+	body := "<p>the feed body has six visible words</p>"
+	extracted := "<p>the extracted body is quite a bit longer than the feed one</p>"
+	wantFeedWords := feed.VisibleWords(body, "", "")
+	item, err := queries.CreateItem(t.Context(), store.CreateItemParams{
+		FeedID: feedRow.ID, Hash: "h-reextract", Title: "Re-extractable",
+		Url: "https://example.com/reextract/1", Content: body,
+		WordCount: wordCountPtrTest(wantFeedWords),
+	})
+	if err != nil {
+		t.Fatalf("create item: %v", err)
+	}
+	if _, err := queries.UpdateItemExtraction(t.Context(), store.UpdateItemExtractionParams{
+		ID:             item.ID,
+		ExtractContent: extracted,
+		ExtractStatus:  "done",
+		WordCount:      wordCountPtrTest(feed.VisibleWords(body, extracted, "done")),
+	}); err != nil {
+		t.Fatalf("set extraction: %v", err)
+	}
+
+	rec := doAuthed(t, server, token, http.MethodPost, "/api/items/"+itoa(item.ID)+"/extract")
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("re-extract: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	// Read the row directly rather than the response: the handler answers 202
+	// and extracts in the background, and the assertion is on what the pending
+	// write stored, not on whatever the fetch eventually produces.
+	stored, err := queries.GetItem(t.Context(), item.ID)
+	if err != nil {
+		t.Fatalf("re-read item: %v", err)
+	}
+	if stored.WordCount == nil {
+		t.Fatalf("word_count = NULL while the extraction is %q: the row would show no reading time", stored.ExtractStatus)
+	}
+	if *stored.WordCount != int64(wantFeedWords) {
+		t.Errorf("word_count = %d while pending, want %d (the feed body the reader now sees)",
+			*stored.WordCount, wantFeedWords)
 	}
 }
 

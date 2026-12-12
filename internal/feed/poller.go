@@ -1562,7 +1562,7 @@ func (p *Poller) setReadabilityOutcome(ctx context.Context, itemID int64, conten
 		ExtractContent: content,
 		ExtractStatus:  status,
 		ExtractRetries: retries,
-		WordCount: &wordCount,
+		WordCount:      &wordCount,
 	}); err != nil {
 		logger.Debug("failed to store readability outcome", "item_id", itemID, "error", err)
 	}
