@@ -375,6 +375,11 @@ func (s *Server) handleListDigestResults(w http.ResponseWriter, r *http.Request)
 		UpdatedAt string `json:"updated_at"`
 		Title     string `json:"title"`
 		ItemCount int64  `json:"item_count"`
+		// ReadWords is how many words the digest's linked items hold together,
+		// behind the row's reading time. Null when the result links no items or
+		// when any of them is still unmeasured: a partial sum would understate
+		// the digest, so the row shows no estimate instead.
+		ReadWords *int64 `json:"read_words"`
 	}
 	items := make([]resultPreview, len(results))
 	for i, r := range results {
@@ -410,6 +415,21 @@ func (s *Server) handleListDigestResults(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		total = count
+	}
+
+	// Reading time for the page: one grouped query over exactly these results'
+	// links, so the middle pane can show it beside the item count.
+	ids := make([]int64, len(items))
+	for i, it := range items {
+		ids[i] = it.ID
+	}
+	readWords, err := s.digestReadWords(r.Context(), ids)
+	if err != nil {
+		writeServerError(w, "failed to read digest lengths", err)
+		return
+	}
+	for i := range items {
+		items[i].ReadWords = readWords[items[i].ID]
 	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{

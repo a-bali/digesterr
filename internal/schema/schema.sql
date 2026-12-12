@@ -96,6 +96,13 @@ CREATE TABLE items (
     -- and forced the reader API's starred state to share a column with read
     -- state. `status` is now only unread/read/digested.
     is_saved         INTEGER NOT NULL DEFAULT 0,
+    -- Words in the body a reader actually sees: the extracted body when it is
+    -- complete, else the feed's own body (the same choice the excerpt makes).
+    -- NULL means "not measured yet" — never use 0 for that, because a real
+    -- 0-word body exists (link posts, image posts) and the reading-time label
+    -- must tell "we do not know" from "nothing to read". The backfill selects
+    -- exactly the NULL rows, so it stays idempotent without a second column.
+    word_count       INTEGER,
     FOREIGN KEY (feed_id) REFERENCES feeds(id) ON DELETE CASCADE
 );
 

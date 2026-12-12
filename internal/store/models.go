@@ -117,6 +117,7 @@ type Item struct {
 	ExtractRetries int64        `json:"extract_retries"`
 	ExtractDate    sql.NullTime `json:"extract_date"`
 	IsSaved        int64        `json:"is_saved"`
+	WordCount      *int64       `json:"word_count"`
 }
 
 type OidcAuthRequest struct {

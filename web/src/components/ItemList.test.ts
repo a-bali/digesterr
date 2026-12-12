@@ -1042,3 +1042,75 @@ describe('ItemList merged status+saved mark', () => {
     })
   }
 })
+
+// The reading time sits right after the title, muted, as `title (3m)`. Both row
+// layouts must render it: the pane picks one by viewport, so a change made in
+// only one branch is invisible on half the screens.
+describe('ItemList reading time', () => {
+  const cases: Array<[string, boolean]> = [['compact', true], ['default', false]]
+
+  for (const [name, compact] of cases) {
+    it(`renders the muted label right after the title (${name} layout)`, () => {
+      const { wrapper } = mountList({
+        compact,
+        items: [makeItem({ id: 1, title: 'A long read', word_count: 600 })],
+      })
+      const row = resultRows(wrapper)[0]
+      const label = row.find('[data-item-reading-time]')
+
+      expect(label.exists()).toBe(true)
+      expect(label.text()).toBe('(3m)')
+      // Muted, and in the same flex line as the title — the regression this
+      // guards against is the label landing under the title or losing its
+      // muted styling. The compact row marks its title with data-item-title;
+      // the two-line row renders a bare <p>, so the parent flex row is what
+      // both layouts are checked against.
+      expect(label.classes().join(' ')).toMatch(/text-muted-foreground/)
+      const title = compact ? row.find('[data-item-title]') : row.find('p.font-semibold')
+      expect(title.exists()).toBe(true)
+      expect(title.text()).toContain('A long read')
+      expect(label.element.parentElement).toBe(title.element.parentElement)
+    })
+
+    it(`omits the label when the count is unknown or zero (${name} layout)`, () => {
+      const { wrapper } = mountList({
+        compact,
+        items: [
+          makeItem({ id: 1, title: 'Unmeasured', word_count: null }),
+          makeItem({ id: 2, title: 'Nothing to read', word_count: 0 }),
+        ],
+      })
+      const rows = resultRows(wrapper)
+      expect(rows.length).toBe(2)
+      for (const row of rows) {
+        expect(row.find('[data-item-reading-time]').exists()).toBe(false)
+      }
+    })
+  }
+
+  it('keeps the title and excerpt adjacent in the compact row', () => {
+    // The excerpt must stay beside the title even with the label between them;
+    // this is the invariant the "same line" test asserts, re-checked here so a
+    // label inserted in the wrong place fails loudly.
+    const { wrapper } = mountList({
+      compact: true,
+      items: [makeItem({ id: 1, title: 'Titled', content: '<p>body</p>', word_count: 400 })],
+    })
+    const row = resultRows(wrapper)[0]
+    const title = row.find('[data-item-title]')
+    const excerpt = row.find('[data-item-excerpt]')
+    expect(title.element.parentElement).toBe(excerpt.element.parentElement)
+  })
+
+  it('carries the reading time in the row accessible name', () => {
+    // The row has an aria-label, which replaces its subtree for assistive tech:
+    // the visible label is aria-hidden, so the parent has to say it.
+    const { wrapper } = mountList({
+      compact: true,
+      items: [makeItem({ id: 1, title: 'Accessible', word_count: 600 })],
+    })
+    const row = resultRows(wrapper)[0]
+    expect(row.attributes('aria-label')).toBe('Accessible, 3m read')
+    expect(row.find('[data-item-reading-time]').attributes('aria-hidden')).toBe('true')
+  })
+})

@@ -4,7 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import DigestResultList from './DigestResultList.vue'
 import { useDigestStore } from '../stores/digest'
 import { absoluteTime, relativeTime } from '../lib/format'
-import type { DigestResult } from '../types/api'
+import type { DigestResult, DigestResultWithConfigName } from '../types/api'
 
 vi.mock('../services/api', () => ({
   digestApi: {
@@ -47,7 +47,7 @@ Object.defineProperty(window, 'matchMedia', {
     dispatchEvent: () => false,
   }),
 })
-function makeResult(overrides: Partial<DigestResult> = {}): DigestResult {
+function makeResult(overrides: Partial<DigestResultWithConfigName> = {}): DigestResultWithConfigName {
   return {
     id: 1,
     user_id: 1,
@@ -60,7 +60,7 @@ function makeResult(overrides: Partial<DigestResult> = {}): DigestResult {
     title: 'Test Digest',
     item_count: 1,
     ...overrides,
-  } as DigestResult
+  } as DigestResultWithConfigName
 }
 
 function mountList(opts: { compact?: boolean; showingAll?: boolean } = {}) {
@@ -418,5 +418,51 @@ describe('DigestResultList mark read above/below hover actions', () => {
     await resultRows(wrapper)[0].find('[data-mark-above]').trigger('click')
     await flushPromises()
     expect(wrapper.emitted('select')).toBeFalsy()
+  })
+})
+
+// The digest row shows the reading time of the WHOLE digest (the sum over the
+// items it links), in the same muted parenthesised form as the item rows.
+describe('DigestResultList reading time', () => {
+  for (const compact of [false, true]) {
+    it(`renders the muted label after the title (compact=${compact})`, () => {
+      const pinia = createPinia()
+      setActivePinia(pinia)
+      const store = useDigestStore()
+      store.loading = false
+      store.results = [makeResult({ read_words: 600 }) as unknown as DigestResult]
+      const wrapper = mount(DigestResultList, {
+        props: { showingAll: false, ...(compact ? { compact } : {}) },
+        global: { plugins: [pinia] },
+      })
+      const row = resultRows(wrapper)[0]
+      const label = row.find('[data-item-reading-time]')
+
+      expect(label.exists()).toBe(true)
+      expect(label.text()).toBe('(3m)')
+      expect(label.classes().join(' ')).toMatch(/text-muted-foreground/)
+      expect(row.text()).toContain('Test Digest')
+    })
+  }
+
+  it('omits the label when no sum is known', () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useDigestStore()
+    store.loading = false
+    // read_words is null while any linked item is unmeasured, absent on older
+    // payloads, and 0 for a digest with no items — none of them may render a
+    // label (and 0 must never read as '0m').
+    store.results = [
+      makeResult({ read_words: null }) as unknown as DigestResult,
+      makeResult({ id: 3, read_words: 0 }) as unknown as DigestResult,
+    ]
+    const wrapper = mount(DigestResultList, {
+      props: { showingAll: false },
+      global: { plugins: [pinia] },
+    })
+    for (const row of resultRows(wrapper)) {
+      expect(row.find('[data-item-reading-time]').exists()).toBe(false)
+    }
   })
 })

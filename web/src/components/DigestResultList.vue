@@ -5,7 +5,7 @@ import FilterBar, { type FilterStatus } from './FilterBar.vue'
 import Skeleton from './ui/Skeleton.vue'
 import { Circle, CircleDot, LoaderCircle, CheckCircle2, ChevronsUp, ChevronsDown } from 'lucide-vue-next'
 import { useInfiniteScroll } from '../composables/useInfiniteScroll'
-import { absoluteTime, relativeTime } from '../lib/format'
+import { absoluteTime, relativeTime, readingTime } from '../lib/format'
 import type { DigestResult, DigestResultWithConfigName } from '../types/api'
 import { scopeActionLabel, scopeEmptyLabel, markRelativeLabel } from '../lib/markAllRead'
 
@@ -71,6 +71,13 @@ const totalForView = computed(() => {
 
 function itemCount(result: DigestResult): number {
   return (result as any).item_count ?? 0
+}
+
+// Estimated reading time of the whole digest: the sum of its linked items'
+// word counts, measured server-side (null while any item is unmeasured or when
+// the digest links none). Same formatter as the item rows.
+function digestReadingTime(result: DigestResult): string {
+  return readingTime((result as any).read_words)
 }
 
 function resultTitle(result: DigestResult): string {
@@ -156,6 +163,14 @@ function onSelect(e: MouseEvent, result: DigestResult) {
           <CircleDot v-if="result.status === 'unread'" class="size-3 shrink-0 text-accent" />
           <Circle v-else class="size-3 shrink-0 text-muted-foreground/40" />
           <span data-item-title class="font-semibold truncate shrink-0 max-w-[55%]">{{ resultTitle(result) }}</span>
+          <!-- Reading time of the whole digest, muted, right after the title —
+               exactly as the item rows render theirs. Omitted when the sum is
+               unknown (some linked item is still unmeasured). -->
+          <span
+            v-if="digestReadingTime(result)"
+            data-item-reading-time
+            class="shrink-0 text-[10px] text-muted-foreground/70"
+          >({{ digestReadingTime(result) }})</span>
           <span class="flex-1 min-w-0" />
           <span class="shrink-0 relative flex items-center justify-end gap-1.5 h-4">
             <span class="group-hover:hidden flex items-center gap-1.5" data-item-meta>
@@ -189,7 +204,14 @@ function onSelect(e: MouseEvent, result: DigestResult) {
           <CircleDot v-if="result.status === 'unread'" class="size-3 shrink-0 mt-0.5 text-accent" />
           <Circle v-else class="size-3 shrink-0 mt-0.5 text-muted-foreground/40" />
           <div class="flex-1 min-w-0">
-            <p class="text-sm font-semibold truncate">{{ resultTitle(result) }}</p>
+            <div class="flex items-baseline gap-1 min-w-0">
+              <p class="text-sm font-semibold truncate">{{ resultTitle(result) }}</p>
+              <span
+                v-if="digestReadingTime(result)"
+                data-item-reading-time
+                class="shrink-0 text-xs text-muted-foreground/70"
+              >({{ digestReadingTime(result) }})</span>
+            </div>
             <p class="text-xs text-muted-foreground truncate" data-item-count>{{ result.item_count }} items</p>
           </div>
           <!-- Top right corner: the publish time gives way to the mark-read

@@ -602,10 +602,63 @@ func (p *Poller) ExtractItem(ctx context.Context, itemID int64) error {
 		return fmt.Errorf("getting item %d: %w", itemID, err)
 	}
 	feed, _ := p.queries.GetFeedByID(ctx, item.FeedID)
-	p.setItemExtractionPending(ctx, itemID, slog.With("item_id", itemID))
+	p.setItemExtractionPending(ctx, itemID, int64(VisibleWords(item.Content, "", "")), slog.With("item_id", itemID))
 	client := &http.Client{Timeout: 30 * time.Second}
 	p.extractSingleItem(ctx, client, item, feed, slog.With("item_id", itemID))
 	return nil
+}
+
+// sqlPtr returns the address of a value, for the nullable integer columns sqlc
+// maps to *int64 (see sqlc.yaml's overrides).
+func sqlPtr(n int64) *int64 { return &n }
+
+// wordCountBackfillBatch bounds how many bodies one query loads at a time (a
+// corpus can hold hundreds of MB of them), and one poll cycle keeps taking
+// batches until none are left: the same start-up cost as a single pass, but
+// with flat memory instead of the whole table in RAM.
+const wordCountBackfillBatch = 500
+
+// backfillWordCounts measures items that predate the word_count column.
+//
+// Migrations are SQL only, so the column arrives NULL on an existing database
+// and this pass fills it in at runtime. NULL is the single "not measured"
+// marker, which makes the pass idempotent: every row it writes carries a
+// number (0 included) and is never selected again, so a restart does not
+// re-walk the whole corpus.
+//
+// Runs once per poll cycle, before the feeds are polled. It is a no-op on a
+// database that has already been measured (one empty SELECT).
+func (p *Poller) backfillWordCounts(ctx context.Context) {
+	total := 0
+	for {
+		rows, err := p.queries.ListItemsNeedingWordCount(ctx, wordCountBackfillBatch)
+		if err != nil {
+			slog.Warn("word count backfill: failed to list items", "error", err, "measured", total)
+			return
+		}
+		if len(rows) == 0 {
+			break
+		}
+		for _, row := range rows {
+			if ctx.Err() != nil {
+				return
+			}
+			if err := p.queries.SetItemWordCount(ctx, store.SetItemWordCountParams{
+				WordCount: sqlPtr(int64(VisibleWords(row.Content, row.ExtractContent, row.ExtractStatus))),
+				ID:        row.ID,
+			}); err != nil {
+				slog.Warn("word count backfill: failed to store", "item_id", row.ID, "error", err)
+				continue
+			}
+			total++
+		}
+		if len(rows) < wordCountBackfillBatch {
+			break
+		}
+	}
+	if total > 0 {
+		slog.Info("measured reading time for existing items", "items", total)
+	}
 }
 
 func (p *Poller) Start(ctx context.Context, interval time.Duration) {
@@ -659,6 +712,7 @@ func (p *Poller) SetPollTimeout(d time.Duration) {
 
 func (p *Poller) PollAll(ctx context.Context) {
 	p.expireOldData(ctx)
+	p.backfillWordCounts(ctx)
 
 	feeds, err := p.queries.ListDueFeeds(ctx)
 	if err != nil {
@@ -996,6 +1050,9 @@ func (p *Poller) pollFeed(ctx context.Context, feed store.Feed, fetcher Fetcher)
 			PublishedAt:   pubAt,
 			Points:        int64(item.Points),
 			CommentsCount: int64(item.CommentsCnt),
+			// Measured from the body being stored, so a fresh row never shows a
+			// blank reading time waiting for a backfill pass.
+			WordCount: sqlPtr(int64(VisibleWords(item.Content, "", ""))),
 		})
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -1026,7 +1083,7 @@ func (p *Poller) pollFeed(ctx context.Context, feed store.Feed, fetcher Fetcher)
 			insertedThisPoll[h] = id
 			newCount++
 			if feed.ExtractContent != 0 {
-				p.setItemExtractionPending(ctx, id, logger)
+				p.setItemExtractionPending(ctx, id, int64(VisibleWords(item.Content, "", "")), logger)
 			}
 		}
 	}
@@ -1350,9 +1407,15 @@ func (p *Poller) enrichForPoll(ctx context.Context, feed store.Feed, candidates 
 				updated++
 			}
 			if contentChanged {
+				// The enricher may have REPLACED the feed body (HN text posts, for
+				// one). si is the stored row, so its extraction state is the
+				// reader's current body choice: measure through the same rule the
+				// row display uses, so the count never describes a body that is
+				// no longer stored.
 				if err := p.queries.UpdateItemContent(ctx, store.UpdateItemContentParams{
-					ID:      si.ID,
-					Content: si.Content,
+					ID:        si.ID,
+					Content:   si.Content,
+					WordCount: sqlPtr(int64(VisibleWords(si.Content, si.ExtractContent, si.ExtractStatus))),
 				}); err != nil {
 					errcount++
 				}
@@ -1390,12 +1453,17 @@ func (p *Poller) refreshTwitterTitle(ctx context.Context, feedID int64, guid, ne
 	})
 }
 
-func (p *Poller) setItemExtractionPending(ctx context.Context, itemID int64, logger *slog.Logger) {
+// setItemExtractionPending marks an extraction as in flight. The extracted body
+// is cleared, so the body the reader sees falls back to `content` — the word
+// count is re-measured from THAT body, not zeroed: a pending extraction must not
+// blank the reading time of an item that still has its original text.
+func (p *Poller) setItemExtractionPending(ctx context.Context, itemID int64, wordCount int64, logger *slog.Logger) {
 	_, err := p.queries.UpdateItemExtraction(ctx, store.UpdateItemExtractionParams{
 		ID:             itemID,
 		ExtractContent: "",
 		ExtractStatus:  "pending",
 		ExtractRetries: 0,
+		WordCount:      &wordCount,
 	})
 	if err != nil {
 		logger.Debug("failed to set extraction pending", "item_id", itemID, "error", err)
@@ -1453,7 +1521,7 @@ func (p *Poller) applyReadabilityToItems(ctx context.Context, feed store.Feed, l
 		switch {
 		case rerr != nil:
 			logger.Debug("readability failed", "item_id", item.ID, "error", rerr)
-			p.setReadabilityOutcome(ctx, item.ID, rerr.Error(), "failed", logger)
+			p.setReadabilityOutcome(ctx, item.ID, rerr.Error(), "failed", int64(VisibleWords(item.Content, "", "")), logger)
 		case verdict == ReadabilityLossy:
 			// Content was lost, not just chrome: keep the original. Say so in the
 			// same column an extraction failure uses its error log, so the UI can
@@ -1463,12 +1531,12 @@ func (p *Poller) applyReadabilityToItems(ctx context.Context, feed store.Feed, l
 				100-100*proseWordCount(res.Content)/max(proseWordCount(item.Content), 1),
 				proseWordCount(res.Content), proseWordCount(item.Content))
 			logger.Info("readability declined its output", "item_id", item.ID, "reason", reason)
-			p.setReadabilityOutcome(ctx, item.ID, reason, "failed", logger)
+			p.setReadabilityOutcome(ctx, item.ID, reason, "failed", int64(VisibleWords(item.Content, "", "")), logger)
 		case verdict == ReadabilityNoBenefit:
 			// Silent: the item should look untouched, not broken.
-			p.setReadabilityOutcome(ctx, item.ID, "", "skipped", logger)
+			p.setReadabilityOutcome(ctx, item.ID, "", "skipped", int64(VisibleWords(item.Content, "", "")), logger)
 		default:
-			p.setReadabilityOutcome(ctx, item.ID, res.Content, "done", logger)
+			p.setReadabilityOutcome(ctx, item.ID, res.Content, "done", int64(VisibleWords(item.Content, res.Content, "done")), logger)
 		}
 	}
 }
@@ -1481,7 +1549,10 @@ func (p *Poller) applyReadabilityToItems(ctx context.Context, feed store.Feed, l
 // 1, so ListReadabilityRejections selects exactly those rows for one
 // re-judgement under the corrected rule, and anything this version writes (2)
 // is settled and never selected again.
-func (p *Poller) setReadabilityOutcome(ctx context.Context, itemID int64, content, status string, logger *slog.Logger) {
+// wordCount is measured by the CALLER, because only it holds both bodies: this
+// function receives the outcome text, which on a rejection is a reason string
+// rather than anything the reader ever sees.
+func (p *Poller) setReadabilityOutcome(ctx context.Context, itemID int64, content, status string, wordCount int64, logger *slog.Logger) {
 	retries := int64(0)
 	if status == "failed" {
 		retries = 2
@@ -1491,6 +1562,7 @@ func (p *Poller) setReadabilityOutcome(ctx context.Context, itemID int64, conten
 		ExtractContent: content,
 		ExtractStatus:  status,
 		ExtractRetries: retries,
+		WordCount: &wordCount,
 	}); err != nil {
 		logger.Debug("failed to store readability outcome", "item_id", itemID, "error", err)
 	}
@@ -1535,6 +1607,7 @@ func (p *Poller) extractSingleItem(ctx context.Context, client *http.Client, ite
 			ExtractContent: "",
 			ExtractStatus:  "skipped",
 			ExtractRetries: 0,
+			WordCount:      sqlPtr(int64(VisibleWords(item.Content, "", ""))),
 		})
 		return
 	}
@@ -1549,6 +1622,7 @@ func (p *Poller) extractSingleItem(ctx context.Context, client *http.Client, ite
 			ExtractContent: "",
 			ExtractStatus:  "skipped",
 			ExtractRetries: 0,
+			WordCount:      sqlPtr(int64(VisibleWords(item.Content, "", ""))),
 		})
 		return
 	}
@@ -1596,6 +1670,7 @@ func (p *Poller) extractSingleItem(ctx context.Context, client *http.Client, ite
 		ExtractContent: content,
 		ExtractStatus:  "done",
 		ExtractRetries: 0,
+		WordCount:      sqlPtr(int64(VisibleWords(item.Content, content, "done"))),
 	})
 	if err != nil {
 		logger.Debug("failed to save extracted content", "error", err)
@@ -1616,6 +1691,9 @@ func (p *Poller) failItemExtraction(item store.Item, errorLine string) {
 		ExtractContent: newContent,
 		ExtractStatus:  "failed",
 		ExtractRetries: item.ExtractRetries + 1,
+		// A failed extraction stores its log in extract_content; the reader keeps
+		// the feed body, so that is what the count must describe.
+		WordCount: sqlPtr(int64(VisibleWords(item.Content, "", ""))),
 	})
 	if err != nil {
 		slog.Debug("failed to update extraction failure", "item_id", item.ID, "error", err)

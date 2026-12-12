@@ -67,6 +67,14 @@ type excerptWalk struct {
 	visible int
 	done    bool
 	budget  int // 0 means unbounded; otherwise stop after this many visible characters.
+
+	// Word counting for reading time. A word is a maximal run of visible
+	// (non-space) characters, so boundaries are whitespace AND every block
+	// edge — <p>one</p><p>two</p> is two words, and a body with no spaces at
+	// all still counts its runs rather than reporting 0. See WordsInBody.
+	words      int
+	inWord     bool
+	countWords bool
 }
 
 func (w *excerptWalk) walk(n *html.Node) {
@@ -95,12 +103,14 @@ func (w *excerptWalk) walk(n *html.Node) {
 		}
 		breaks := blockTags[tag]
 		if breaks {
+			w.breakWord()
 			w.parts = append(w.parts, " ")
 		}
 		for c := n.FirstChild; c != nil && !w.done; c = c.NextSibling {
 			w.walk(c)
 		}
 		if breaks {
+			w.breakWord()
 			w.parts = append(w.parts, " ")
 		}
 	default:
@@ -119,6 +129,9 @@ func (w *excerptWalk) walk(n *html.Node) {
 func (w *excerptWalk) text(s string) {
 	if s == "" {
 		return
+	}
+	if w.countWords {
+		w.countWordsIn(s)
 	}
 	if w.budget <= 0 {
 		w.parts = append(w.parts, s)
@@ -146,6 +159,66 @@ func (w *excerptWalk) text(s string) {
 	if w.visible >= w.budget {
 		w.done = true
 	}
+}
+
+// countWordsIn advances the word counter over one text node. Same whitespace
+// definition as the visible-character count (nbsp and zero-width count as
+// space), so newsletter padding cannot inflate the reading time the way it
+// inflated the readability guard's word count.
+func (w *excerptWalk) countWordsIn(s string) {
+	for _, r := range s {
+		if isExcerptSpace(r) {
+			w.breakWord()
+			continue
+		}
+		w.inWord = true
+	}
+}
+
+// breakWord closes the word in progress. Called at every whitespace run and at
+// every block boundary.
+func (w *excerptWalk) breakWord() {
+	if !w.countWords || !w.inWord {
+		return
+	}
+	w.words++
+	w.inWord = false
+}
+
+// WordsInBody returns how many words a reader would SEE in a stored item body.
+//
+// Same walker as ExcerptForPreview (script/style/iframe/head skipped, inline
+// display:none honoured, block tags separate words) but without the preview's
+// character budget, so the whole body is counted. Measuring a 200-character
+// line and extrapolating is not an option: the list payload only carries the
+// first 8 KB of each body, and on this corpus that prefix averages 25% of the
+// words in a body longer than 8 KB.
+func WordsInBody(body string) int {
+	if body == "" {
+		return 0
+	}
+	root, err := html.Parse(strings.NewReader(body))
+	if err != nil {
+		return 0
+	}
+	w := &excerptWalk{countWords: true}
+	w.walk(root)
+	w.breakWord() // the last word may end at the end of the document
+	return w.words
+}
+
+// VisibleWords returns the word count of the body a reader actually sees:
+// the extracted text when a completed, non-empty extraction exists, else the
+// feed's own body — the same choice ExcerptForPreview makes, and for the same
+// reason (a failed extraction leaves an EMPTY extracted body, so keying off
+// the status alone would report 0 words for every such item).
+func VisibleWords(body, extractBody, extractStatus string) int {
+	if extractStatus == "done" && extractBody != "" {
+		if n := WordsInBody(extractBody); n > 0 {
+			return n
+		}
+	}
+	return WordsInBody(body)
 }
 
 // excerptText flattens stored item HTML to the plain text a reader sees, for a

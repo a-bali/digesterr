@@ -1,11 +1,15 @@
 -- name: CreateItem :one
-INSERT INTO items (feed_id, hash, title, url, content, comment_url, author, published_at, points, comments_count, status)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO items (feed_id, hash, title, url, content, comment_url, author, published_at, points, comments_count, status, word_count)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 RETURNING *;
 
 -- name: CreateItemIfNotExists :one
-INSERT OR IGNORE INTO items (feed_id, hash, title, url, content, comment_url, author, published_at, points, comments_count, status)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unread')
+-- word_count is measured from the body being inserted (feed.VisibleWords): the
+-- reader's body arrives with the row, so the count is known at insert time and
+-- there is no window where a fresh item shows no reading time. Existing rows
+-- keep theirs; INSERT OR IGNORE does not update.
+INSERT OR IGNORE INTO items (feed_id, hash, title, url, content, comment_url, author, published_at, points, comments_count, status, word_count)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unread', ?)
 RETURNING id;
 
 -- name: UpdateItemURL :exec
@@ -177,7 +181,7 @@ WHERE f.user_id = ? AND i.is_saved = 1;
 --
 SELECT i.id, i.title, substr(i.content, 1, 8192) AS content, i.comment_url, i.points, i.comments_count,
        i.published_at, i.status, i.is_saved, substr(i.extract_content, 1, 8192) AS extract_content, i.extract_status,
-       i.feed_id, f.name AS feed_name, f.type AS feed_type
+       i.feed_id, f.name AS feed_name, f.type AS feed_type, i.word_count
 FROM items i
 JOIN feeds f ON f.id = i.feed_id
 WHERE f.user_id = @user_id AND i.is_saved = 1
@@ -197,7 +201,7 @@ LIMIT @lim OFFSET @off;
 -- walks the list without gaps or repeats in either direction.
 SELECT i.id, i.title, substr(i.content, 1, 8192) AS content, i.comment_url, i.points, i.comments_count,
        i.published_at, i.status, i.is_saved, substr(i.extract_content, 1, 8192) AS extract_content, i.extract_status,
-       i.feed_id, f.name AS feed_name, f.type AS feed_type
+       i.feed_id, f.name AS feed_name, f.type AS feed_type, i.word_count
 FROM items i
 JOIN feeds f ON f.id = i.feed_id
 WHERE f.user_id = @user_id AND i.is_saved = 1
@@ -233,7 +237,7 @@ SELECT * FROM items WHERE feed_id = ? AND status = ? ORDER BY published_at DESC,
 SELECT i.id, i.title, i.status, i.is_saved, i.published_at,
        substr(i.content, 1, 8192) AS content,
        substr(i.extract_content, 1, 8192) AS extract_content, i.extract_status,
-       i.points, i.comments_count, i.comment_url
+       i.points, i.comments_count, i.comment_url, i.word_count
 FROM items i
 WHERE feed_id = sqlc.arg(feed_id)
   AND (status = sqlc.narg(status) OR sqlc.narg(status) IS NULL)
@@ -252,7 +256,7 @@ LIMIT sqlc.arg(limit) OFFSET sqlc.arg(offset);
 SELECT i.id, i.title, i.status, i.is_saved, i.published_at,
        substr(i.content, 1, 8192) AS content,
        substr(i.extract_content, 1, 8192) AS extract_content, i.extract_status,
-       i.points, i.comments_count, i.comment_url
+       i.points, i.comments_count, i.comment_url, i.word_count
 FROM items i
 WHERE feed_id = sqlc.arg(feed_id)
   AND (status = sqlc.narg(status) OR sqlc.narg(status) IS NULL)
@@ -271,7 +275,7 @@ LIMIT sqlc.arg(limit) OFFSET sqlc.arg(offset);
 SELECT i.id, i.title, i.status, i.is_saved, i.published_at,
        substr(i.content, 1, 8192) AS content,
        substr(i.extract_content, 1, 8192) AS extract_content, i.extract_status,
-       i.points, i.comments_count, i.comment_url
+       i.points, i.comments_count, i.comment_url, i.word_count
 FROM items i
 WHERE feed_id = sqlc.arg(feed_id)
   AND (status = sqlc.narg(status) OR sqlc.narg(status) IS NULL)
@@ -290,7 +294,7 @@ LIMIT sqlc.arg(limit) OFFSET sqlc.arg(offset);
 SELECT i.id, i.title, i.status, i.is_saved, i.published_at,
        substr(i.content, 1, 8192) AS content,
        substr(i.extract_content, 1, 8192) AS extract_content, i.extract_status,
-       i.points, i.comments_count, i.comment_url
+       i.points, i.comments_count, i.comment_url, i.word_count
 FROM items i
 WHERE feed_id = sqlc.arg(feed_id)
   AND (status = sqlc.narg(status) OR sqlc.narg(status) IS NULL)
@@ -315,8 +319,30 @@ WHERE feed_id = sqlc.arg(feed_id)
 -- name: ListItemsNeedingExtraction :many
 SELECT * FROM items WHERE feed_id = ? AND url != '' AND extract_status IN ('pending', 'failed') AND extract_retries < 3 ORDER BY extract_retries ASC, published_at DESC;
 
+-- name: ListItemsNeedingWordCount :many
+-- Unmeasured rows, for the backfill pass that fills items.word_count.
+--
+-- NULL is the only "not measured" marker, so this is idempotent without a
+-- second column: a measured row carries a number (0 included) and is never
+-- selected again. Ordered by id so a batch pass walks the table once in a
+-- stable order rather than re-reading the same arbitrary rows.
+--
+-- The body columns are selected whole (not substr'd): the count must describe
+-- the body the reader can open, and a prefix would understate it.
+SELECT id, content, extract_content, extract_status FROM items
+WHERE word_count IS NULL
+ORDER BY id
+LIMIT ?;
+
+-- name: SetItemWordCount :exec
+UPDATE items SET word_count = ? WHERE id = ?;
+
 -- name: UpdateItemExtraction :one
-UPDATE items SET extract_content = ?, extract_status = ?, extract_retries = ?, extract_date = DATETIME('now'), updated_at = DATETIME('now') WHERE id = ? RETURNING *;
+-- word_count is REQUIRED: writing the extracted body changes which body the
+-- reader sees, so the measured count has to move with it in the same statement
+-- (see feed.VisibleWords). Marking an extraction 'pending' passes the count of
+-- the body that is left on screen, not 0.
+UPDATE items SET extract_content = ?, extract_status = ?, extract_retries = ?, word_count = ?, extract_date = DATETIME('now'), updated_at = DATETIME('now') WHERE id = ? RETURNING *;
 
 -- name: ListItemsNeedingReadability :many
 -- Items on a readability feed whose body has not been processed yet.
@@ -357,7 +383,7 @@ SELECT * FROM items WHERE feed_id = ? AND extract_status = 'failed' AND extract_
 -- ListItemsNeedingExtraction and the digest generator's per-item check), so an
 -- empty status would be indistinguishable from "never extracted" and the next
 -- extraction pass would fetch the body straight back, undoing the user's delete.
-UPDATE items SET extract_content = '', extract_status = 'cleared', extract_retries = 0, extract_date = NULL, updated_at = DATETIME('now') WHERE id = ? RETURNING *;
+UPDATE items SET extract_content = '', extract_status = 'cleared', extract_retries = 0, word_count = ?, extract_date = NULL, updated_at = DATETIME('now') WHERE id = ? RETURNING *;
 
 -- name: MarkFeedRead :exec
 UPDATE items SET status = 'read', updated_at = DATETIME('now') WHERE feed_id = ? AND status = 'unread';

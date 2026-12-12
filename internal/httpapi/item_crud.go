@@ -173,16 +173,25 @@ func (s *Server) handleDeleteItemExtraction(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Ownership check only; the item itself is what the update is keyed on.
-	if _, err := s.queries.GetItemWithFeedOwner(r.Context(), store.GetItemWithFeedOwnerParams{
+	// Ownership check, and the row itself: clearing the extraction switches the
+	// reader's body back to `content`, so the word count has to be re-measured
+	// from that body (see ClearItemExtraction's word_count parameter).
+	existing, err := s.queries.GetItemWithFeedOwner(r.Context(), store.GetItemWithFeedOwnerParams{
 		ID:     id,
 		UserID: userID,
-	}); err != nil {
+	})
+	if err != nil {
 		writeError(w, http.StatusNotFound, "item not found")
 		return
 	}
 
-	item, err := s.queries.ClearItemExtraction(r.Context(), id)
+	// Measured from the feed body alone (no extraction arg): that is the body
+	// the cleared row will show.
+	recount := int64(feed.VisibleWords(existing.Content, "", ""))
+	item, err := s.queries.ClearItemExtraction(r.Context(), store.ClearItemExtractionParams{
+		WordCount: &recount,
+		ID:        id,
+	})
 	if err != nil {
 		writeServerError(w, "failed to clear extracted content", err)
 		return

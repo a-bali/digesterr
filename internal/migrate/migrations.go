@@ -581,6 +581,17 @@ WHERE (text != '' OR html != '')
 		stmts:   []string{"ALTER TABLE feeds ADD COLUMN site_url TEXT NOT NULL DEFAULT ''"},
 		applied: columnPresent("feeds", "site_url"),
 	},
+	{
+		version: 46,
+		name:    "add items.word_count",
+		// Nullable on purpose: NULL is "not measured yet" and a real 0-word body
+		// must stay distinguishable from it. No backfill here — counting needs
+		// an HTML walk, which SQL cannot do — so existing rows arrive NULL and
+		// the poller's backfill pass fills them in. Until then the list rows
+		// simply show no reading time.
+		stmts:   []string{"ALTER TABLE items ADD COLUMN word_count INTEGER"},
+		applied: columnPresent("items", "word_count"),
+	},
 }
 
 // itemsPointsNotNullRebuild returns the statements for migration 42.
@@ -661,7 +672,7 @@ var itemsColumns = []string{
 	"id", "feed_id", "hash", "title", "url", "content", "author", "comment_url",
 	"points", "comments_count", "published_at", "status", "fetched_at",
 	"created_at", "updated_at", "last_enriched_at", "extract_content",
-	"extract_status", "extract_retries", "extract_date", "is_saved",
+	"extract_status", "extract_retries", "extract_date", "is_saved", "word_count",
 }
 
 // itemsIndexDDL recreates every index the items table carries, so a rebuild does
@@ -709,6 +720,7 @@ func makeItemsTableDDL(name string) string {
     extract_retries  INTEGER NOT NULL DEFAULT 0,
     extract_date     DATETIME,
     is_saved         INTEGER NOT NULL DEFAULT 0,
+    word_count       INTEGER,
     FOREIGN KEY (feed_id) REFERENCES feeds(id) ON DELETE CASCADE
 )`, quoteIdent(name))
 }

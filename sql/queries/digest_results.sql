@@ -430,3 +430,27 @@ WHERE status = 'digested'
     WHERE dr.user_id = sqlc.arg(user_id)
       AND dri.result_id IN (SELECT value FROM json_each(sqlc.arg(ids)))
   );
+
+-- name: ListReadWordsByResultIDs :many
+-- Reading time for a PAGE of digest results, in one grouped query.
+--
+-- Deliberately separate from the list statements rather than eight copies of a
+-- correlated subquery: sqlc types such a subquery as interface{}/int64 and
+-- cannot express its NULL, and the list rows are mapped by three different
+-- preview converters that would each need the extra field.
+--
+-- linked is the number of item links, known is how many of those items have a
+-- measured word_count. The two differing means some linked item is still
+-- unmeasured, so the caller reports no estimate at all: a partial sum would
+-- understate the digest. words is the SUM, which sums only non-NULL values.
+--
+-- The ids come in bound to the page the handler already holds, so this touches
+-- no row the request is not about.
+SELECT dri.result_id,
+       CAST(COUNT(dri.id) AS INTEGER) AS linked,
+       CAST(COUNT(i.word_count) AS INTEGER) AS known,
+       CAST(COALESCE(SUM(i.word_count), 0) AS INTEGER) AS words
+FROM digest_result_items dri
+LEFT JOIN items i ON i.id = dri.item_id
+WHERE dri.result_id IN (SELECT value FROM json_each(sqlc.arg(result_ids)))
+GROUP BY dri.result_id;

@@ -1173,8 +1173,68 @@ func (q *Queries) ListExpiredDigestResultIDs(ctx context.Context, createdAt time
 	return items, nil
 }
 
+const listReadWordsByResultIDs = `-- name: ListReadWordsByResultIDs :many
+SELECT dri.result_id,
+       CAST(COUNT(dri.id) AS INTEGER) AS linked,
+       CAST(COUNT(i.word_count) AS INTEGER) AS known,
+       CAST(COALESCE(SUM(i.word_count), 0) AS INTEGER) AS words
+FROM digest_result_items dri
+LEFT JOIN items i ON i.id = dri.item_id
+WHERE dri.result_id IN (SELECT value FROM json_each(?1))
+GROUP BY dri.result_id
+`
+
+type ListReadWordsByResultIDsRow struct {
+	ResultID int64 `json:"result_id"`
+	Linked   int64 `json:"linked"`
+	Known    int64 `json:"known"`
+	Words    int64 `json:"words"`
+}
+
+// Reading time for a PAGE of digest results, in one grouped query.
+//
+// Deliberately separate from the list statements rather than eight copies of a
+// correlated subquery: sqlc types such a subquery as interface{}/int64 and
+// cannot express its NULL, and the list rows are mapped by three different
+// preview converters that would each need the extra field.
+//
+// linked is the number of item links, known is how many of those items have a
+// measured word_count. The two differing means some linked item is still
+// unmeasured, so the caller reports no estimate at all: a partial sum would
+// understate the digest. words is the SUM, which sums only non-NULL values.
+//
+// The ids come in bound to the page the handler already holds, so this touches
+// no row the request is not about.
+func (q *Queries) ListReadWordsByResultIDs(ctx context.Context, resultIds interface{}) ([]ListReadWordsByResultIDsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listReadWordsByResultIDs, resultIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListReadWordsByResultIDsRow{}
+	for rows.Next() {
+		var i ListReadWordsByResultIDsRow
+		if err := rows.Scan(
+			&i.ResultID,
+			&i.Linked,
+			&i.Known,
+			&i.Words,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUnreadDigestItems = `-- name: ListUnreadDigestItems :many
-SELECT i.id, i.feed_id, i.hash, i.title, i.url, i.content, i.author, i.comment_url, i.points, i.comments_count, i.published_at, i.status, i.fetched_at, i.created_at, i.updated_at, i.last_enriched_at, i.extract_content, i.extract_status, i.extract_retries, i.extract_date, i.is_saved FROM items i
+SELECT i.id, i.feed_id, i.hash, i.title, i.url, i.content, i.author, i.comment_url, i.points, i.comments_count, i.published_at, i.status, i.fetched_at, i.created_at, i.updated_at, i.last_enriched_at, i.extract_content, i.extract_status, i.extract_retries, i.extract_date, i.is_saved, i.word_count FROM items i
 JOIN feeds f ON f.id = i.feed_id
 WHERE f.user_id = ? AND i.status = 'unread'
 ORDER BY i.points DESC
@@ -1217,6 +1277,7 @@ func (q *Queries) ListUnreadDigestItems(ctx context.Context, arg ListUnreadDiges
 			&i.ExtractRetries,
 			&i.ExtractDate,
 			&i.IsSaved,
+			&i.WordCount,
 		); err != nil {
 			return nil, err
 		}
@@ -1232,7 +1293,7 @@ func (q *Queries) ListUnreadDigestItems(ctx context.Context, arg ListUnreadDiges
 }
 
 const listUnreadDigestItemsByFeed = `-- name: ListUnreadDigestItemsByFeed :many
-SELECT id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved FROM items
+SELECT id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved, word_count FROM items
 WHERE feed_id = ? AND status = 'unread'
 ORDER BY created_at DESC, id DESC
 LIMIT ?
@@ -1288,6 +1349,7 @@ func (q *Queries) ListUnreadDigestItemsByFeed(ctx context.Context, arg ListUnrea
 			&i.ExtractRetries,
 			&i.ExtractDate,
 			&i.IsSaved,
+			&i.WordCount,
 		); err != nil {
 			return nil, err
 		}

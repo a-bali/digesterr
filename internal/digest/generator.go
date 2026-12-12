@@ -22,6 +22,13 @@ import (
 	"digesterr/internal/store"
 )
 
+// wordCountPtr returns the address of a word count, for the nullable
+// items.word_count column (sqlc maps it to *int64; see sqlc.yaml's override).
+func wordCountPtr(n int) *int64 {
+	v := int64(n)
+	return &v
+}
+
 type digestCategorySelection struct {
 	Name       string `json:"name"`
 	Highlights int    `json:"highlights"`
@@ -767,6 +774,9 @@ func (g *Generator) enrichAndExtractItems(ctx context.Context, items []digestIte
 				_ = g.queries.UpdateItemContent(ctx, store.UpdateItemContentParams{
 					ID:      item.ID,
 					Content: item.Content,
+					// The enricher replaced the body, so the reading time has to
+					// be re-measured from the new one (see feed.VisibleWords).
+					WordCount: wordCountPtr(feed.VisibleWords(item.Content, "", "")),
 				})
 			}
 		}

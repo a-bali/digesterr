@@ -10,7 +10,7 @@ import { feedIcon } from '../lib/format'
 import { useInfiniteScroll } from '../composables/useInfiniteScroll'
 import { usePullToRefresh } from '../composables/usePullToRefresh'
 import { useSwipeAction } from '../composables/useSwipeAction'
-import { relativeTime, absoluteTime } from '../lib/format'
+import { relativeTime, absoluteTime, readingTime } from '../lib/format'
 import { scopeActionLabel, scopeEmptyLabel, markRelativeLabel, markRelativeShortLabel } from '../lib/markAllRead'
 
 const props = defineProps<{
@@ -280,6 +280,23 @@ function commentsTitle(val: number): string {
   return `${val} comments (${sign}${diff})`
 }
 
+// The row's accessible name. The row carries an aria-label, which REPLACES its
+// whole subtree for assistive technology — so the reading time has to be part of
+// the label or it is invisible to a screen reader even though it is on screen.
+// The visible span is aria-hidden for the same reason (no double announcement).
+function rowLabel(item: any): string {
+  const title = decodeHTMLEntities(item.title)
+  const time = readingTime(item.word_count)
+  return time ? `${title}, ${time} read` : title
+}
+
+// Exact measurement behind the label, for the tooltip: the rounded minutes and
+// the word count it came from.
+function readingTimeTitle(wordCount?: number | null): string | undefined {
+  if (!wordCount || wordCount <= 0) return undefined
+  return `${wordCount.toLocaleString()} words`
+}
+
 // Hover actions: the two chevrons in the top right corner mark everything
 // above or below a row as read, using the pane's current sort and filter.
 async function markAboveRead(item: any) {
@@ -337,7 +354,7 @@ async function markBelowRead(item: any) {
       <component :is="displayItems.length > 50 ? 'div' : TransitionGroup" name="item-enter" tag="div">
       <div v-for="item in displayItems" :key="item.id"
       role="button" tabindex="0"
-      :aria-label="item.title"
+      :aria-label="rowLabel(item)"
       :aria-selected="item.id === feedStore.selectedItem?.id ? 'true' : undefined"
       class="group w-full text-left border-b hover:bg-accent/10 transition-colors relative overflow-hidden cursor-pointer [touch-action:pan-y_pinch-zoom]"
       :class="[
@@ -427,6 +444,18 @@ async function markBelowRead(item: any) {
           class="text-[10px] text-accent/70 shrink-0 max-w-[7rem] truncate"
         >{{ feedNameFor(item) }}</span>
         <span data-item-title class="font-semibold truncate shrink-0 max-w-[55%]">{{ decodeHTMLEntities(item.title) }}</span>
+        <!-- Estimated reading time, muted and in parentheses right after the
+             title. Sibling of the title, like the excerpt, so it can only ever
+             sit beside it. Rendered only when the item HAS a measured count:
+             readingTime() returns '' for null (not measured) and for 0 (nothing
+             to read), and an empty parentheses pair would be noise. -->
+        <span
+          v-if="readingTime(item.word_count)"
+          data-item-reading-time
+          class="shrink-0 text-[10px] text-muted-foreground/70"
+          :title="readingTimeTitle(item.word_count)"
+          aria-hidden="true"
+        >({{ readingTime(item.word_count) }})</span>
         <!-- The server flattens the bodies into `excerpt`; the client fallback
              covers a row holding a FULL item (opening one merges the fetched
              item into the list, and the detail response carries no excerpt). -->
@@ -495,6 +524,14 @@ async function markBelowRead(item: any) {
           <Circle v-else class="size-3 text-muted-foreground/40" />
         </span>
         <p class="text-sm font-semibold truncate flex-1 min-w-0">{{ decodeHTMLEntities(item.title) }}</p>
+        <!-- Same reading-time label as the compact row; see the comment there. -->
+        <span
+          v-if="readingTime(item.word_count)"
+          data-item-reading-time
+          class="shrink-0 mt-0.5 text-xs text-muted-foreground/70"
+          :title="readingTimeTitle(item.word_count)"
+          aria-hidden="true"
+        >({{ readingTime(item.word_count) }})</span>
         <!-- Top right corner: the publish time gives way to the mark-read
              chevrons on hover. Every row gets them, whatever its status, so
              the action is in the same place on every item. Neither chevron
