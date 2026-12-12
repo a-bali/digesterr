@@ -444,15 +444,17 @@ async function markBelowRead(item: any) {
           class="text-[10px] text-accent/70 shrink-0 max-w-[7rem] truncate"
         >{{ feedNameFor(item) }}</span>
         <span data-item-title class="font-semibold truncate shrink-0 max-w-[55%]">{{ decodeHTMLEntities(item.title) }}</span>
-        <!-- Estimated reading time, muted and in parentheses right after the
-             title. Sibling of the title, like the excerpt, so it can only ever
-             sit beside it. Rendered only when the item HAS a measured count:
-             readingTime() returns '' for null (not measured) and for 0 (nothing
-             to read), and an empty parentheses pair would be noise. -->
+        <!-- Estimated reading time, right after the title — SAME SIZE and on the
+             same baseline as the title, so it reads as part of the headline
+             rather than as a separate pill. Only the colour separates it: a
+             tinted --reading tone, distinct from both the title's foreground and
+             the neutral muted metadata (see index.css). Rendered only when the
+             item HAS a measured count: readingTime() returns '' for null (not
+             measured) and for 0 (nothing to read), so no empty parentheses. -->
         <span
           v-if="readingTime(item.word_count)"
           data-item-reading-time
-          class="shrink-0 text-[10px] text-muted-foreground/70"
+          class="shrink-0 text-sm text-reading"
           :title="readingTimeTitle(item.word_count)"
           aria-hidden="true"
         >({{ readingTime(item.word_count) }})</span>
@@ -510,7 +512,13 @@ async function markBelowRead(item: any) {
         </span>
       </div>
       <template v-else>
-      <div class="flex items-start gap-1 min-w-0">
+      <!-- items-baseline, not items-start: the title and the reading-time label
+           are both text and must share one baseline. With items-start the label
+           aligned to the top of the title's line box and, at 11px, sat visibly
+           high — the reason it now reads as a separate unit instead of as the
+           end of the headline. The status mark keeps its own mt-0.5 so it stays
+           optically centred against the first text line. -->
+      <div class="flex items-baseline gap-1 min-w-0">
         <!-- Same ONE merged state mark as the compact row (and the header rail):
              saved wins the mark, else the read state. -->
         <span
@@ -524,11 +532,14 @@ async function markBelowRead(item: any) {
           <Circle v-else class="size-3 text-muted-foreground/40" />
         </span>
         <p class="text-sm font-semibold truncate flex-1 min-w-0">{{ decodeHTMLEntities(item.title) }}</p>
-        <!-- Same reading-time label as the compact row; see the comment there. -->
+        <!-- Same reading-time label as the compact row — same size as the title,
+             same baseline, distinguished by colour only; see the comment there.
+             `items-baseline` on this line is what keeps the two on one baseline
+             even though the title is <p> and the label is <span>. -->
         <span
           v-if="readingTime(item.word_count)"
           data-item-reading-time
-          class="shrink-0 mt-0.5 text-xs text-muted-foreground/70"
+          class="shrink-0 text-sm text-reading"
           :title="readingTimeTitle(item.word_count)"
           aria-hidden="true"
         >({{ readingTime(item.word_count) }})</span>

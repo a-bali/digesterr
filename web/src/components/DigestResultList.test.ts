@@ -440,7 +440,10 @@ describe('DigestResultList reading time', () => {
 
       expect(label.exists()).toBe(true)
       expect(label.text()).toBe('(3m)')
-      expect(label.classes().join(' ')).toMatch(/text-muted-foreground/)
+      // Same text size as the title, and the dedicated reading colour token —
+      // not the neutral muted foreground the digest's other metadata uses.
+      expect(label.classes()).toContain('text-reading')
+      expect(label.classes().join(' ')).not.toMatch(/text-muted-foreground/)
       expect(row.text()).toContain('Test Digest')
     })
   }

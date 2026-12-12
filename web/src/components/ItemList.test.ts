@@ -1043,14 +1043,15 @@ describe('ItemList merged status+saved mark', () => {
   }
 })
 
-// The reading time sits right after the title, muted, as `title (3m)`. Both row
-// layouts must render it: the pane picks one by viewport, so a change made in
-// only one branch is invisible on half the screens.
+// The reading time sits right after the title, as `title (3m)`: SAME size and
+// baseline as the title, distinguished by colour only (the --reading tier).
+// Both row layouts must render it: the pane picks one by viewport, so a change
+// made in only one branch is invisible on half the screens.
 describe('ItemList reading time', () => {
   const cases: Array<[string, boolean]> = [['compact', true], ['default', false]]
 
   for (const [name, compact] of cases) {
-    it(`renders the muted label right after the title (${name} layout)`, () => {
+    it(`renders the label right after the title in the title's own size (${name} layout)`, () => {
       const { wrapper } = mountList({
         compact,
         items: [makeItem({ id: 1, title: 'A long read', word_count: 600 })],
@@ -1060,15 +1061,27 @@ describe('ItemList reading time', () => {
 
       expect(label.exists()).toBe(true)
       expect(label.text()).toBe('(3m)')
-      // Muted, and in the same flex line as the title — the regression this
-      // guards against is the label landing under the title or losing its
-      // muted styling. The compact row marks its title with data-item-title;
-      // the two-line row renders a bare <p>, so the parent flex row is what
-      // both layouts are checked against.
-      expect(label.classes().join(' ')).toMatch(/text-muted-foreground/)
+      // Same text size as the title, not a smaller annotation: this is the
+      // defect the user reported, where the label rendered at 10px against a
+      // 14px title and read as a separate pill.
       const title = compact ? row.find('[data-item-title]') : row.find('p.font-semibold')
       expect(title.exists()).toBe(true)
       expect(title.text()).toContain('A long read')
+      expect(label.classes()).toContain('text-sm')
+      // The compact row's title inherits the 14px from the row's own `text-sm`
+      // container rather than naming it, so the effective size is what matters
+      // here — the label must not opt OUT of it.
+      if (compact) {
+        expect(title.classes()).not.toContain('text-xs')
+        expect(title.classes()).not.toContain('text-[10px]')
+      } else {
+        expect(title.classes()).toContain('text-sm')
+      }
+      // Distinguished by the dedicated reading-colour token, not by the neutral
+      // muted foreground the metadata uses — same size means colour is the only
+      // thing separating it from the title.
+      expect(label.classes()).toContain('text-reading')
+      expect(label.classes().join(' ')).not.toMatch(/text-muted-foreground/)
       expect(label.element.parentElement).toBe(title.element.parentElement)
     })
 
@@ -1087,6 +1100,19 @@ describe('ItemList reading time', () => {
       }
     })
   }
+
+  it('aligns the two-line row on the baseline, not the top', () => {
+    // The label is 14px text beside a 14px title, so the row must align on the
+    // baseline. With items-start the two sat on different baselines and the
+    // label read as floating.
+    const { wrapper } = mountList({
+      compact: false,
+      items: [makeItem({ id: 1, title: 'Baseline', word_count: 600 })],
+    })
+    const row = resultRows(wrapper)[0]
+    const label = row.find('[data-item-reading-time]')
+    expect(label.element.parentElement!.className).toContain('items-baseline')
+  })
 
   it('keeps the title and excerpt adjacent in the compact row', () => {
     // The excerpt must stay beside the title even with the label between them;

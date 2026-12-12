@@ -163,13 +163,14 @@ function onSelect(e: MouseEvent, result: DigestResult) {
           <CircleDot v-if="result.status === 'unread'" class="size-3 shrink-0 text-accent" />
           <Circle v-else class="size-3 shrink-0 text-muted-foreground/40" />
           <span data-item-title class="font-semibold truncate shrink-0 max-w-[55%]">{{ resultTitle(result) }}</span>
-          <!-- Reading time of the whole digest, muted, right after the title —
-               exactly as the item rows render theirs. Omitted when the sum is
-               unknown (some linked item is still unmeasured). -->
+          <!-- Reading time of the whole digest, right after the title — same
+               size, same baseline, distinguished by colour only, exactly as the
+               item rows render theirs. Omitted when the sum is unknown (some
+               linked item is still unmeasured). -->
           <span
             v-if="digestReadingTime(result)"
             data-item-reading-time
-            class="shrink-0 text-[10px] text-muted-foreground/70"
+            class="shrink-0 text-sm text-reading"
           >({{ digestReadingTime(result) }})</span>
           <span class="flex-1 min-w-0" />
           <span class="shrink-0 relative flex items-center justify-end gap-1.5 h-4">
@@ -209,7 +210,7 @@ function onSelect(e: MouseEvent, result: DigestResult) {
               <span
                 v-if="digestReadingTime(result)"
                 data-item-reading-time
-                class="shrink-0 text-xs text-muted-foreground/70"
+                class="shrink-0 text-sm text-reading"
               >({{ digestReadingTime(result) }})</span>
             </div>
             <p class="text-xs text-muted-foreground truncate" data-item-count>{{ result.item_count }} items</p>

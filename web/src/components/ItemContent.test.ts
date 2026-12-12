@@ -122,6 +122,44 @@ function checkedView(wrapper: ReturnType<typeof mountItemContent>) {
   return viewOption(wrapper, 'original').attributes('aria-checked') === 'true' ? 'original' : 'extracted'
 }
 
+// The reading time is appended to the headline in the reader pane, at the
+// title's own size on the title's baseline — the title is inline text, so the
+// label must be inline too or it starts a new line box with a different
+// baseline. Distinguished by the dedicated reading-colour token rather than by
+// size, since it is the same size as the title.
+describe('ItemContent reading time', () => {
+  it('appends the label to the title in the title\'s own size', () => {
+    const wrapper = mountItemContent(makeItem({ word_count: 600 }))
+    const label = wrapper.find('[data-item-reading-time]')
+
+    expect(label.exists()).toBe(true)
+    expect(label.text().trim()).toBe('(3m)')
+    expect(label.classes()).toContain('text-[15px]')
+    expect(label.classes()).toContain('text-reading')
+    expect(label.classes().join(' ')).not.toMatch(/text-muted-foreground/)
+    // The exact count is the tooltip, so the rounding is never the only number.
+    expect(label.attributes('title')).toBe('600 words')
+    // Same line box as the headline: the label must be a sibling of the title
+    // INSIDE the title's own inline flow, not beside it in a flex row.
+    const titleCol = wrapper.find('[data-title-text]')
+    expect(titleCol.exists()).toBe(true)
+    expect(titleCol.element.contains(label.element)).toBe(true)
+    expect(titleCol.text()).toContain('Test item')
+  })
+
+  it('omits the label when the count is unknown or zero', () => {
+    for (const wordCount of [null, 0, undefined]) {
+      const wrapper = mountItemContent(makeItem({ word_count: wordCount }))
+      expect(wrapper.find('[data-item-reading-time]').exists()).toBe(false)
+    }
+  })
+
+  it('renders no label with no item open', () => {
+    const wrapper = mountItemContent(null)
+    expect(wrapper.find('[data-item-reading-time]').exists()).toBe(false)
+  })
+})
+
 // The read-state toggle. `digested` counts as READ (AGENTS.md: item digested →
 // read), so a digested item must offer "Mark Unread". The old test was
 // `status === 'read'`, which treated digested as unread: the button read "Mark

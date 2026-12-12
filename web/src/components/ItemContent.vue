@@ -7,7 +7,7 @@ import Separator from './ui/Separator.vue'
 import DropdownMenu from './ui/DropdownMenu.vue'
 import Skeleton from './ui/Skeleton.vue'
 import { BookOpen, MessageSquare, Download, LoaderCircle, RefreshCw, ChevronDown, ChevronsDown, Sparkles, X, AlignLeft, AlignJustify, Rows3 } from 'lucide-vue-next'
-import { absoluteTime, relativeTimeAgo } from '../lib/format'
+import { absoluteTime, relativeTimeAgo, readingTime } from '../lib/format'
 import { decodeHTMLEntities } from '../lib/utils'
 import HtmlContent from './HtmlContent.vue'
 import { renderCommentHtml } from '../lib/linkify'
@@ -50,6 +50,14 @@ const itemMeta = computed(() => {
 // Whether the metadata line has anything to show — an item with no points,
 // comments, author, feed or date renders no empty row.
 const hasItemMeta = computed(() => Object.values(itemMeta.value).some(Boolean))
+
+// Exact measurement behind the headline's reading-time label, for the tooltip:
+// the word count the rounded minutes came from. Undefined for an unmeasured or
+// zero-word item, so the label renders no tooltip at all.
+function readingTimeTitle(wordCount?: number | null): string | undefined {
+  if (!wordCount || wordCount <= 0) return undefined
+  return `${wordCount.toLocaleString()} words`
+}
 
 
 // Content extraction is not useful for twitter (login wall) or reddit
@@ -724,6 +732,22 @@ onUnmounted(() => {
                 {{ decodeHTMLEntities(feedStore.selectedItem.title) }}
               </a>
               <h1 v-else class="inline min-w-0 text-[15px] font-semibold leading-snug">{{ decodeHTMLEntities(feedStore.selectedItem.title) }}</h1>
+              <!-- Reading time of the article, appended to the headline: same
+                   15px size and the same `leading-snug` line box as the title, so
+                   it sits on the title's baseline wherever the title wraps to —
+                   inline, not a flex sibling, because the title is inline and a
+                   sibling would start a new line box with its own baseline.
+                   Distinguished by colour alone (--reading, a tinted third tier
+                   between the near-neutral title and the grey metadata), since
+                   at this size a dimmer copy of the title's own colour would
+                   read as part of the headline rather than as an annotation.
+                   Omitted entirely when the count is unknown (null) or zero. -->
+              <span
+                v-if="readingTime(feedStore.selectedItem.word_count)"
+                data-item-reading-time
+                class="text-[15px] leading-snug text-reading"
+                :title="readingTimeTitle(feedStore.selectedItem.word_count)"
+              > ({{ readingTime(feedStore.selectedItem.word_count) }})</span>
             </div>
           </div>
             <!-- Control column, row 1's right cell: scroll-to-comments only. The
