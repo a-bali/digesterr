@@ -139,12 +139,15 @@ describe('ItemContent reading time', () => {
     expect(label.classes().join(' ')).not.toMatch(/text-muted-foreground/)
     // The exact count is the tooltip, so the rounding is never the only number.
     expect(label.attributes('title')).toBe('600 words')
-    // Same line box as the headline: the label must be a sibling of the title
-    // INSIDE the title's own inline flow, not beside it in a flex row.
-    const titleCol = wrapper.find('[data-title-text]')
-    expect(titleCol.exists()).toBe(true)
-    expect(titleCol.element.contains(label.element)).toBe(true)
-    expect(titleCol.text()).toContain('Test item')
+    // INSIDE the headline, not beside it: as a sibling the label was its own box
+    // on the title column's flow, which is what let it sit a pixel low and read
+    // as a separate column. Inside the <a>/<h1> it shares the headline's text
+    // flow, line box and baseline by construction.
+    const headline = wrapper.find('[data-title-text] a, [data-title-text] h1')
+    expect(headline.exists()).toBe(true)
+    expect(headline.element.contains(label.element)).toBe(true)
+    expect(label.element.parentElement).toBe(headline.element)
+    expect(headline.text()).toMatch(/Test item \(3m\)$/)
   })
 
   it('omits the label when the count is unknown or zero', () => {

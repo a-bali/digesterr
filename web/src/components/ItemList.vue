@@ -443,23 +443,22 @@ async function markBelowRead(item: any) {
           v-if="feedStore.isMultiView && feedNameFor(item)"
           class="text-[10px] text-accent/70 shrink-0 max-w-[7rem] truncate"
         >{{ feedNameFor(item) }}</span>
-        <span data-item-title class="font-semibold truncate shrink-0 max-w-[55%]">{{ decodeHTMLEntities(item.title) }}</span>
-        <!-- Estimated reading time, right after the title — SMALLER than the
-             title and sitting on its bottom edge (`self-end` + `leading-none`
-             inside the row's `items-center` line: the label's own box is shorter
-             than the title's, so dropping it to the line's bottom brings its
-             baseline down onto the title's bottom edge). Colour still separates
-             it from the title: a darker --reading tint rather than a light one,
-             because at 12px a pale tint reads as disabled text. Rendered only
-             when the item HAS a measured count: readingTime() returns '' for null
-             (not measured) and for 0 (nothing to read). -->
-        <span
+        <!-- The reading time is INSIDE the title element, not a sibling: appended
+             to the headline as running text so it flows with the title and shares
+             its baseline by construction (an inline span in a text flow cannot
+             drift). A sibling would be a separate box on the flex line, which is
+             what made it read as its own column and sit a pixel low.
+             Smaller than the title (`text-xs` = 12px against 14px) and tinted with
+             --reading, which is the only thing separating it from the title.
+             Rendered only when the item HAS a measured count: readingTime()
+             returns '' for null (not measured) and for 0 (nothing to read). -->
+        <span data-item-title class="font-semibold truncate shrink-0 max-w-[55%]">{{ decodeHTMLEntities(item.title) }}<span
           v-if="readingTime(item.word_count)"
           data-item-reading-time
-          class="shrink-0 self-end leading-none text-xs text-reading"
+          class="text-xs text-reading"
           :title="readingTimeTitle(item.word_count)"
           aria-hidden="true"
-        >({{ readingTime(item.word_count) }})</span>
+        > ({{ readingTime(item.word_count) }})</span></span>
         <!-- The server flattens the bodies into `excerpt`; the client fallback
              covers a row holding a FULL item (opening one merges the fetched
              item into the list, and the detail response carries no excerpt). -->
@@ -517,13 +516,11 @@ async function markBelowRead(item: any) {
         </span>
       </div>
       <template v-else>
-      <!-- items-end, not items-start or items-baseline: the reading-time label
-           sits on the title's BOTTOM edge by design. The title is the tallest
-           text on the line, and `self-end` + `leading-none` on the label pulls it
-           down to that edge. The status mark keeps `mt-0.5` so it stays optically
-           centred against the title, and the right-hand slot `mt-1` so it does
-           not ride up against the title's cap height. -->
-      <div class="flex items-end gap-1 min-w-0">
+      <!-- items-baseline: the status mark and the right-hand slot align to the
+           title's baseline. The reading time needs no alignment of its own — it
+           is inline text INSIDE the title element, so it inherits the title's
+           line box and cannot drift from it. -->
+      <div class="flex items-baseline gap-1 min-w-0">
         <!-- Same ONE merged state mark as the compact row (and the header rail):
              saved wins the mark, else the read state. -->
         <span
@@ -536,20 +533,13 @@ async function markBelowRead(item: any) {
           <span v-else-if="item.status === 'digested'" class="text-[10px] leading-none text-muted-foreground/60" title="digested">◐</span>
           <Circle v-else class="size-3 text-muted-foreground/40" />
         </span>
-        <p class="text-sm font-semibold truncate flex-1 min-w-0">{{ decodeHTMLEntities(item.title) }}</p>
-        <!-- Smaller than the title and sitting on its BOTTOM edge, not its
-             baseline: `items-end` on the line (below) does the vertical work and
-             `leading-none` keeps this box's bottom at the glyphs rather than at a
-             line-height descender. Colour, not size, still separates it from the
-             title — but a darker tint, since a small label that is also light
-             reads as disabled text rather than as metadata. -->
-        <span
+        <p class="text-sm font-semibold truncate flex-1 min-w-0">{{ decodeHTMLEntities(item.title) }}<span
           v-if="readingTime(item.word_count)"
           data-item-reading-time
-          class="shrink-0 self-end leading-none text-xs text-reading"
+          class="text-xs text-reading"
           :title="readingTimeTitle(item.word_count)"
           aria-hidden="true"
-        >({{ readingTime(item.word_count) }})</span>
+        > ({{ readingTime(item.word_count) }})</span></p>
         <!-- Top right corner: the publish time gives way to the mark-read
              chevrons on hover. Every row gets them, whatever its status, so
              the action is in the same place on every item. Neither chevron

@@ -1060,21 +1060,16 @@ describe('ItemList reading time', () => {
       const label = row.find('[data-item-reading-time]')
 
       expect(label.exists()).toBe(true)
-      expect(label.text()).toBe('(3m)')
-      // SMALLER than the title, not merely a different colour: this is the
-      // reported defect (a label at the title's own size read as a separate
-      // pill). `text-xs` against the title's `text-sm`/inherited 14px.
+      expect(label.text().trim()).toBe('(3m)')
+      // SMALLER than the title: `text-xs` against the title's 14px.
       const title = compact ? row.find('[data-item-title]') : row.find('p.font-semibold')
       expect(title.exists()).toBe(true)
       expect(title.text()).toContain('A long read')
       expect(label.classes()).toContain('text-xs')
-      expect(label.classes()).toContain('self-end')
-      expect(label.classes()).toContain('leading-none')
       // Distinguished by the dedicated reading-colour token, not by the neutral
       // muted foreground the metadata uses.
       expect(label.classes()).toContain('text-reading')
       expect(label.classes().join(' ')).not.toMatch(/text-muted-foreground/)
-      expect(label.element.parentElement).toBe(title.element.parentElement)
     })
 
     it(`omits the label when the count is unknown or zero (${name} layout)`, () => {
@@ -1093,17 +1088,34 @@ describe('ItemList reading time', () => {
     })
   }
 
-  it('aligns the two-line row on the bottom edge, not the baseline', () => {
-    // The label sits on the title's BOTTOM edge by design, which `items-end`
-    // plus `self-end` does. `items-baseline` put a smaller label 1px above it.
+  it('appends the label INSIDE the title element, not as a sibling box', () => {
+    // This is the invariant the user asked for: running text appended to the
+    // headline. As a flex sibling the label was its own box on the row's line,
+    // which is what let it sit a pixel off and read as a separate column. Inside
+    // the title element it shares the title's text flow, line box and baseline
+    // by construction — there is no alignment left to get wrong.
+    for (const compact of [false, true]) {
+      const { wrapper } = mountList({
+        compact,
+        items: [makeItem({ id: 1, title: 'Inline', word_count: 600 })],
+      })
+      const row = resultRows(wrapper)[0]
+      const label = row.find('[data-item-reading-time]')
+      const title = compact ? row.find('[data-item-title]') : row.find('p.font-semibold')
+      expect(title.element.contains(label.element)).toBe(true)
+      expect(label.element.parentElement).toBe(title.element)
+      // And the title's own text still reads as the title plus the label.
+      expect(title.text()).toMatch(/^Inline \(3m\)$/)
+    }
+  })
+
+  it('keeps the row line on the baseline so the title owns the alignment', () => {
     const { wrapper } = mountList({
       compact: false,
-      items: [makeItem({ id: 1, title: 'Bottom', word_count: 600 })],
+      items: [makeItem({ id: 1, title: 'Baseline', word_count: 600 })],
     })
-    const row = resultRows(wrapper)[0]
-    const label = row.find('[data-item-reading-time]')
-    expect(label.element.parentElement!.className).toContain('items-end')
-    expect(label.classes()).toContain('self-end')
+    const line = resultRows(wrapper)[0].find('p.font-semibold').element.parentElement!
+    expect(line.className).toContain('items-baseline')
   })
 
   it('reserves a fixed width for the hover actions slot', () => {

@@ -162,16 +162,15 @@ function onSelect(e: MouseEvent, result: DigestResult) {
         <div v-if="compact" class="flex items-center gap-1.5 h-full min-w-0 px-2 text-sm">
           <CircleDot v-if="result.status === 'unread'" class="size-3 shrink-0 text-accent" />
           <Circle v-else class="size-3 shrink-0 text-muted-foreground/40" />
-          <span data-item-title class="font-semibold truncate shrink-0 max-w-[55%]">{{ resultTitle(result) }}</span>
-          <!-- Reading time of the whole digest, right after the title — smaller
-               than the title, sitting on its bottom edge, exactly as the item
-               rows render theirs. Omitted when the sum is unknown (some linked
-               item is still unmeasured). -->
-          <span
+          <!-- The reading time is INSIDE the title element — appended running
+               text, not a sibling box, so it shares the title's baseline and
+               cannot drift. See the comment in ItemList.vue. Omitted when the
+               sum is unknown (some linked item is still unmeasured). -->
+          <span data-item-title class="font-semibold truncate shrink-0 max-w-[55%]">{{ resultTitle(result) }}<span
             v-if="digestReadingTime(result)"
             data-item-reading-time
-            class="shrink-0 self-end leading-none text-xs text-reading"
-          >({{ digestReadingTime(result) }})</span>
+            class="text-xs text-reading"
+          > ({{ digestReadingTime(result) }})</span></span>
           <span class="flex-1 min-w-0" />
           <!-- Fixed width for the same reason as the item rows: the publish time
                (~12-21px) gives way to the two hover chevrons (38px), and a
@@ -209,14 +208,11 @@ function onSelect(e: MouseEvent, result: DigestResult) {
           <CircleDot v-if="result.status === 'unread'" class="size-3 shrink-0 mt-0.5 text-accent" />
           <Circle v-else class="size-3 shrink-0 mt-0.5 text-muted-foreground/40" />
           <div class="flex-1 min-w-0">
-            <div class="flex items-end gap-1 min-w-0">
-              <p class="text-sm font-semibold truncate">{{ resultTitle(result) }}</p>
-              <span
-                v-if="digestReadingTime(result)"
-                data-item-reading-time
-                class="shrink-0 self-end leading-none text-xs text-reading"
-              >({{ digestReadingTime(result) }})</span>
-            </div>
+            <p class="text-sm font-semibold truncate">{{ resultTitle(result) }}<span
+              v-if="digestReadingTime(result)"
+              data-item-reading-time
+              class="text-xs text-reading"
+            > ({{ digestReadingTime(result) }})</span></p>
             <p class="text-xs text-muted-foreground truncate" data-item-count>{{ result.item_count }} items</p>
           </div>
           <!-- Top right corner: the publish time gives way to the mark-read

@@ -728,27 +728,20 @@ onUnmounted(() => {
                 </template>
               </DropdownMenu>
               <a v-if="feedStore.selectedItem.url" :href="feedStore.selectedItem.url" target="_blank"
-                class="inline min-w-0 text-[15px] font-semibold leading-snug hover:text-accent transition-colors">
-                {{ decodeHTMLEntities(feedStore.selectedItem.title) }}
-              </a>
-              <h1 v-else class="inline min-w-0 text-[15px] font-semibold leading-snug">{{ decodeHTMLEntities(feedStore.selectedItem.title) }}</h1>
-              <!-- Reading time of the article, appended to the headline: SMALLER
-                   than the title (13px against its 15px) and aligned on the
-                   title's bottom edge. `leading-none` + a `1px` nudge: measured
-                   in the browser, plain baseline alignment puts this label 1px
-                   ABOVE the title's bottom (its own font's descender), and a 1px
-                   relative offset lands it exactly on it. Inline, not a flex
-                   sibling, because the headline is inline text and a sibling would
-                   start a new line box with its own baseline the moment the title
-                   wraps. Distinguished by colour (the darker --reading tier) since
-                   at this size a lighter tint reads as disabled text.
-                   Omitted entirely when the count is unknown (null) or zero. -->
-              <span
+                class="inline min-w-0 text-[15px] font-semibold leading-snug hover:text-accent transition-colors"
+              >{{ decodeHTMLEntities(feedStore.selectedItem.title) }}<span
                 v-if="readingTime(feedStore.selectedItem.word_count)"
                 data-item-reading-time
-                class="relative top-px text-[13px] leading-none text-reading"
+                class="text-[13px] text-reading"
                 :title="readingTimeTitle(feedStore.selectedItem.word_count)"
-              > ({{ readingTime(feedStore.selectedItem.word_count) }})</span>
+              > ({{ readingTime(feedStore.selectedItem.word_count) }})</span></a>
+              <h1 v-else class="inline min-w-0 text-[15px] font-semibold leading-snug"
+              >{{ decodeHTMLEntities(feedStore.selectedItem.title) }}<span
+                v-if="readingTime(feedStore.selectedItem.word_count)"
+                data-item-reading-time
+                class="text-[13px] text-reading"
+                :title="readingTimeTitle(feedStore.selectedItem.word_count)"
+              > ({{ readingTime(feedStore.selectedItem.word_count) }})</span></h1>
             </div>
           </div>
             <!-- Control column, row 1's right cell: scroll-to-comments only. The
