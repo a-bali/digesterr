@@ -444,17 +444,19 @@ async function markBelowRead(item: any) {
           class="text-[10px] text-accent/70 shrink-0 max-w-[7rem] truncate"
         >{{ feedNameFor(item) }}</span>
         <span data-item-title class="font-semibold truncate shrink-0 max-w-[55%]">{{ decodeHTMLEntities(item.title) }}</span>
-        <!-- Estimated reading time, right after the title — SAME SIZE and on the
-             same baseline as the title, so it reads as part of the headline
-             rather than as a separate pill. Only the colour separates it: a
-             tinted --reading tone, distinct from both the title's foreground and
-             the neutral muted metadata (see index.css). Rendered only when the
-             item HAS a measured count: readingTime() returns '' for null (not
-             measured) and for 0 (nothing to read), so no empty parentheses. -->
+        <!-- Estimated reading time, right after the title — SMALLER than the
+             title and sitting on its bottom edge (`self-end` + `leading-none`
+             inside the row's `items-center` line: the label's own box is shorter
+             than the title's, so dropping it to the line's bottom brings its
+             baseline down onto the title's bottom edge). Colour still separates
+             it from the title: a darker --reading tint rather than a light one,
+             because at 12px a pale tint reads as disabled text. Rendered only
+             when the item HAS a measured count: readingTime() returns '' for null
+             (not measured) and for 0 (nothing to read). -->
         <span
           v-if="readingTime(item.word_count)"
           data-item-reading-time
-          class="shrink-0 text-sm text-reading"
+          class="shrink-0 self-end leading-none text-xs text-reading"
           :title="readingTimeTitle(item.word_count)"
           aria-hidden="true"
         >({{ readingTime(item.word_count) }})</span>
@@ -464,8 +466,11 @@ async function markBelowRead(item: any) {
         <span data-item-excerpt class="text-xs text-muted-foreground/70 truncate flex-1 min-w-0">{{ item.excerpt ?? stripContent(item.extract_status === 'done' ? item.extract_content : item.content) }}</span>
         <!-- Score, comments and the publish time form one cluster on the right;
              on hover the whole cluster gives way to the two chevrons, so the
-             meta does not fight the action for the same pixels. -->
-        <span class="shrink-0 relative flex items-center justify-end gap-1.5 h-4">
+             meta does not fight the action for the same pixels. Fixed width for
+             the same reason as the two-line row: the cluster is 38-59px and the
+             chevron pair 38px, so a shrink-to-fit slot resized the elements
+             beside it on hover. -->
+        <span class="shrink-0 relative flex items-center justify-end gap-1.5 h-4 min-w-[2.375rem]">
           <span class="group-hover:hidden flex items-center gap-1.5" data-item-meta>
             <Tooltip v-if="item.points > 0">
               <template #trigger>
@@ -484,7 +489,7 @@ async function markBelowRead(item: any) {
               <template v-if="item.comments_count > 0">{{ commentsTitle(item.comments_count) }}</template>
             </Tooltip>
             <span
-              class="text-[10px] text-muted-foreground/70"
+              class="leading-none text-[10px] text-muted-foreground/70"
               data-item-time
               :title="absoluteTime(item.published_at)"
             >{{ relativeTime(item.published_at) }}</span>
@@ -512,13 +517,13 @@ async function markBelowRead(item: any) {
         </span>
       </div>
       <template v-else>
-      <!-- items-baseline, not items-start: the title and the reading-time label
-           are both text and must share one baseline. With items-start the label
-           aligned to the top of the title's line box and, at 11px, sat visibly
-           high — the reason it now reads as a separate unit instead of as the
-           end of the headline. The status mark keeps its own mt-0.5 so it stays
-           optically centred against the first text line. -->
-      <div class="flex items-baseline gap-1 min-w-0">
+      <!-- items-end, not items-start or items-baseline: the reading-time label
+           sits on the title's BOTTOM edge by design. The title is the tallest
+           text on the line, and `self-end` + `leading-none` on the label pulls it
+           down to that edge. The status mark keeps `mt-0.5` so it stays optically
+           centred against the title, and the right-hand slot `mt-1` so it does
+           not ride up against the title's cap height. -->
+      <div class="flex items-end gap-1 min-w-0">
         <!-- Same ONE merged state mark as the compact row (and the header rail):
              saved wins the mark, else the read state. -->
         <span
@@ -532,24 +537,36 @@ async function markBelowRead(item: any) {
           <Circle v-else class="size-3 text-muted-foreground/40" />
         </span>
         <p class="text-sm font-semibold truncate flex-1 min-w-0">{{ decodeHTMLEntities(item.title) }}</p>
-        <!-- Same reading-time label as the compact row — same size as the title,
-             same baseline, distinguished by colour only; see the comment there.
-             `items-baseline` on this line is what keeps the two on one baseline
-             even though the title is <p> and the label is <span>. -->
+        <!-- Smaller than the title and sitting on its BOTTOM edge, not its
+             baseline: `items-end` on the line (below) does the vertical work and
+             `leading-none` keeps this box's bottom at the glyphs rather than at a
+             line-height descender. Colour, not size, still separates it from the
+             title — but a darker tint, since a small label that is also light
+             reads as disabled text rather than as metadata. -->
         <span
           v-if="readingTime(item.word_count)"
           data-item-reading-time
-          class="shrink-0 text-sm text-reading"
+          class="shrink-0 self-end leading-none text-xs text-reading"
           :title="readingTimeTitle(item.word_count)"
           aria-hidden="true"
         >({{ readingTime(item.word_count) }})</span>
         <!-- Top right corner: the publish time gives way to the mark-read
              chevrons on hover. Every row gets them, whatever its status, so
              the action is in the same place on every item. Neither chevron
-             marks the row being hovered — only the rows beyond it. -->
-        <span class="shrink-0 mt-0.5 relative flex items-center justify-end h-4">
+             marks the row being hovered — only the rows beyond it.
+
+             The slot is a FIXED minimum width (`min-w-[2.375rem]` = the two
+             chevrons: 2×18px + a 2px gap) because the swap changes its content
+             width — the publish time is ~12-21px, the chevron pair is 38px. As a
+             plain shrink-to-fit span inside the row's flex line, that difference
+             came out of the `flex-1` title, so every row's title and reading-time
+             label jumped sideways on hover. Reserving the wider of the two
+             removes the cause instead of animating it. Sideways jumps are
+             reported for the 3-pane list; the stacked list is immune only because
+             a `flex-1` spacer sits between the label and this slot. -->
+        <span class="shrink-0 mt-1 relative flex items-center justify-end gap-1.5 h-4 min-w-[2.375rem]">
           <span
-            class="text-[10px] text-muted-foreground/70 group-hover:hidden"
+            class="leading-none text-[10px] text-muted-foreground/70 group-hover:hidden"
             data-item-time
             :title="absoluteTime(item.published_at)"
           >{{ relativeTime(item.published_at) }}</span>

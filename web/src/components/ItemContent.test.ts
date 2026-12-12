@@ -134,7 +134,7 @@ describe('ItemContent reading time', () => {
 
     expect(label.exists()).toBe(true)
     expect(label.text().trim()).toBe('(3m)')
-    expect(label.classes()).toContain('text-[15px]')
+    expect(label.classes()).toContain('text-[13px]')
     expect(label.classes()).toContain('text-reading')
     expect(label.classes().join(' ')).not.toMatch(/text-muted-foreground/)
     // The exact count is the tooltip, so the rounding is never the only number.

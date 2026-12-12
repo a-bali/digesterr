@@ -58,18 +58,20 @@
   --warning-foreground: 38 92% 15%;
   --sidebar: 210 40% 96%;
   --sidebar-foreground: 215 16% 47%;
-  /* Reading-time text: the accent pulled toward the foreground, NOT toward the
-     muted grey. MEASURED in the browser (canvas-painted colours + WCAG relative
-     luminance) at 60% accent / 40% foreground:
-       light  #2e549d on white   -> 7.31:1 contrast, 105 RGB distance from the
-                                    grey metadata (--muted-foreground)
-       dark   #89b5fc on #0f1729 -> 8.58:1 contrast,  98 RGB distance from it
-     Mixing toward the muted foreground was tried first and failed: at every
-     ratio it either fell under the 4.5:1 body-text floor (4.25:1 at 38%) or
-     collapsed toward the meta grey, which defeats the point — the label has to
-     be a THIRD tier, distinct from the near-neutral title and from the grey
-     metadata. Mixing in oklch keeps the hue while the lightness moves. */
-  --reading: color-mix(in oklch, hsl(var(--accent)) 60%, hsl(var(--foreground)) 40%);
+  /* Reading-time text: the accent DARKENED, not tinted toward the foreground.
+     MEASURED in the browser (canvas-painted computed colours + WCAG relative
+     luminance), 12px label:
+       light oklch(from accent 38% c*.5 h) -> rgb(35,65,115) on white
+                                           10.12:1, 143 RGB from the meta grey,
+                                           136 from the title
+       title rgb(15,23,41) 17.9:1 | meta rgb(101,117,140) 4.7:1
+     Mixing toward --foreground (the previous token) produced a tint that was
+     LIGHTER than the title in light mode, which is why it read as washed out.
+     Mixing toward --muted-foreground was worse (4.25:1, under the floor for
+     12-14px). Relative-colour syntax keeps the active accent's hue while fixing
+     lightness and halving chroma, so the result stays a distinct third tier for
+     all seven user-selectable accents. */
+  --reading: oklch(from hsl(var(--accent)) 38% calc(c * 0.5) h);
 }
 
 .dark {
@@ -87,10 +89,12 @@
   --warning-foreground: 38 92% 15%;
   --sidebar: 217 33% 17%;
   --sidebar-foreground: 215 20% 65%;
-  /* Same mix in dark, and it lands on the opposite end of the lightness range
-     by construction: both operands are light here, so the result is a light
-     tint on a dark surface (8.58:1). One declaration pair, no per-theme hue. */
-  --reading: color-mix(in oklch, hsl(var(--accent)) 60%, hsl(var(--foreground)) 40%);
+  /* Dark has to move the OTHER way: on a #0f1729 surface a fixed dark tone is
+     1.8:1, invisible. Same formula with a light lightness keeps the tone
+     "darker" in the sense that matters — recede against the title — while
+     staying legible: oklch(from accent 66% c*.6 h) -> rgb(105,147,214), 5.74:1,
+     387 RGB from the near-white title. */
+  --reading: oklch(from hsl(var(--accent)) 66% calc(c * 0.6) h);
 }
 
 * { border-color: hsl(var(--border)); }

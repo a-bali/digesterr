@@ -732,20 +732,21 @@ onUnmounted(() => {
                 {{ decodeHTMLEntities(feedStore.selectedItem.title) }}
               </a>
               <h1 v-else class="inline min-w-0 text-[15px] font-semibold leading-snug">{{ decodeHTMLEntities(feedStore.selectedItem.title) }}</h1>
-              <!-- Reading time of the article, appended to the headline: same
-                   15px size and the same `leading-snug` line box as the title, so
-                   it sits on the title's baseline wherever the title wraps to —
-                   inline, not a flex sibling, because the title is inline and a
-                   sibling would start a new line box with its own baseline.
-                   Distinguished by colour alone (--reading, a tinted third tier
-                   between the near-neutral title and the grey metadata), since
-                   at this size a dimmer copy of the title's own colour would
-                   read as part of the headline rather than as an annotation.
+              <!-- Reading time of the article, appended to the headline: SMALLER
+                   than the title (13px against its 15px) and aligned on the
+                   title's bottom edge. `leading-none` + a `1px` nudge: measured
+                   in the browser, plain baseline alignment puts this label 1px
+                   ABOVE the title's bottom (its own font's descender), and a 1px
+                   relative offset lands it exactly on it. Inline, not a flex
+                   sibling, because the headline is inline text and a sibling would
+                   start a new line box with its own baseline the moment the title
+                   wraps. Distinguished by colour (the darker --reading tier) since
+                   at this size a lighter tint reads as disabled text.
                    Omitted entirely when the count is unknown (null) or zero. -->
               <span
                 v-if="readingTime(feedStore.selectedItem.word_count)"
                 data-item-reading-time
-                class="text-[15px] leading-snug text-reading"
+                class="relative top-px text-[13px] leading-none text-reading"
                 :title="readingTimeTitle(feedStore.selectedItem.word_count)"
               > ({{ readingTime(feedStore.selectedItem.word_count) }})</span>
             </div>

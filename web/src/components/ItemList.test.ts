@@ -1061,25 +1061,17 @@ describe('ItemList reading time', () => {
 
       expect(label.exists()).toBe(true)
       expect(label.text()).toBe('(3m)')
-      // Same text size as the title, not a smaller annotation: this is the
-      // defect the user reported, where the label rendered at 10px against a
-      // 14px title and read as a separate pill.
+      // SMALLER than the title, not merely a different colour: this is the
+      // reported defect (a label at the title's own size read as a separate
+      // pill). `text-xs` against the title's `text-sm`/inherited 14px.
       const title = compact ? row.find('[data-item-title]') : row.find('p.font-semibold')
       expect(title.exists()).toBe(true)
       expect(title.text()).toContain('A long read')
-      expect(label.classes()).toContain('text-sm')
-      // The compact row's title inherits the 14px from the row's own `text-sm`
-      // container rather than naming it, so the effective size is what matters
-      // here — the label must not opt OUT of it.
-      if (compact) {
-        expect(title.classes()).not.toContain('text-xs')
-        expect(title.classes()).not.toContain('text-[10px]')
-      } else {
-        expect(title.classes()).toContain('text-sm')
-      }
+      expect(label.classes()).toContain('text-xs')
+      expect(label.classes()).toContain('self-end')
+      expect(label.classes()).toContain('leading-none')
       // Distinguished by the dedicated reading-colour token, not by the neutral
-      // muted foreground the metadata uses — same size means colour is the only
-      // thing separating it from the title.
+      // muted foreground the metadata uses.
       expect(label.classes()).toContain('text-reading')
       expect(label.classes().join(' ')).not.toMatch(/text-muted-foreground/)
       expect(label.element.parentElement).toBe(title.element.parentElement)
@@ -1101,17 +1093,31 @@ describe('ItemList reading time', () => {
     })
   }
 
-  it('aligns the two-line row on the baseline, not the top', () => {
-    // The label is 14px text beside a 14px title, so the row must align on the
-    // baseline. With items-start the two sat on different baselines and the
-    // label read as floating.
+  it('aligns the two-line row on the bottom edge, not the baseline', () => {
+    // The label sits on the title's BOTTOM edge by design, which `items-end`
+    // plus `self-end` does. `items-baseline` put a smaller label 1px above it.
     const { wrapper } = mountList({
       compact: false,
-      items: [makeItem({ id: 1, title: 'Baseline', word_count: 600 })],
+      items: [makeItem({ id: 1, title: 'Bottom', word_count: 600 })],
     })
     const row = resultRows(wrapper)[0]
     const label = row.find('[data-item-reading-time]')
-    expect(label.element.parentElement!.className).toContain('items-baseline')
+    expect(label.element.parentElement!.className).toContain('items-end')
+    expect(label.classes()).toContain('self-end')
+  })
+
+  it('reserves a fixed width for the hover actions slot', () => {
+    // The publish time (~12-21px) gives way to the two chevrons (38px) on hover.
+    // While that slot was shrink-to-fit, the difference was taken out of the
+    // `flex-1` title, so the title and the reading-time label jumped sideways
+    // (~42px) on every hover. Worst observed delta: 42px. A fixed min-width
+    // removes the cause instead of animating it.
+    const { wrapper } = mountList({
+      compact: false,
+      items: [makeItem({ id: 1, title: 'Hover', word_count: 600 })],
+    })
+    const slot = resultRows(wrapper)[0].find('[data-item-time]').element.parentElement!
+    expect(slot.className).toContain('min-w-[2.375rem]')
   })
 
   it('keeps the title and excerpt adjacent in the compact row', () => {

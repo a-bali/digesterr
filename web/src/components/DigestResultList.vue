@@ -163,20 +163,24 @@ function onSelect(e: MouseEvent, result: DigestResult) {
           <CircleDot v-if="result.status === 'unread'" class="size-3 shrink-0 text-accent" />
           <Circle v-else class="size-3 shrink-0 text-muted-foreground/40" />
           <span data-item-title class="font-semibold truncate shrink-0 max-w-[55%]">{{ resultTitle(result) }}</span>
-          <!-- Reading time of the whole digest, right after the title — same
-               size, same baseline, distinguished by colour only, exactly as the
-               item rows render theirs. Omitted when the sum is unknown (some
-               linked item is still unmeasured). -->
+          <!-- Reading time of the whole digest, right after the title — smaller
+               than the title, sitting on its bottom edge, exactly as the item
+               rows render theirs. Omitted when the sum is unknown (some linked
+               item is still unmeasured). -->
           <span
             v-if="digestReadingTime(result)"
             data-item-reading-time
-            class="shrink-0 text-sm text-reading"
+            class="shrink-0 self-end leading-none text-xs text-reading"
           >({{ digestReadingTime(result) }})</span>
           <span class="flex-1 min-w-0" />
-          <span class="shrink-0 relative flex items-center justify-end gap-1.5 h-4">
+          <!-- Fixed width for the same reason as the item rows: the publish time
+               (~12-21px) gives way to the two hover chevrons (38px), and a
+               shrink-to-fit slot would take that difference out of the flexible
+               elements beside it on hover. -->
+          <span class="shrink-0 relative flex items-center justify-end gap-1.5 h-4 min-w-[2.375rem]">
             <span class="group-hover:hidden flex items-center gap-1.5" data-item-meta>
               <span class="text-[10px] text-muted-foreground/70" data-item-count>{{ result.item_count }} items</span>
-              <span class="text-[10px] text-muted-foreground/70" data-item-time :title="absoluteTime(result.created_at)">{{ relativeTime(result.created_at) }}</span>
+              <span class="leading-none text-[10px] text-muted-foreground/70" data-item-time :title="absoluteTime(result.created_at)">{{ relativeTime(result.created_at) }}</span>
             </span>
             <span class="hidden group-hover:flex items-center gap-0.5" data-mark-actions>
               <button
@@ -205,12 +209,12 @@ function onSelect(e: MouseEvent, result: DigestResult) {
           <CircleDot v-if="result.status === 'unread'" class="size-3 shrink-0 mt-0.5 text-accent" />
           <Circle v-else class="size-3 shrink-0 mt-0.5 text-muted-foreground/40" />
           <div class="flex-1 min-w-0">
-            <div class="flex items-baseline gap-1 min-w-0">
+            <div class="flex items-end gap-1 min-w-0">
               <p class="text-sm font-semibold truncate">{{ resultTitle(result) }}</p>
               <span
                 v-if="digestReadingTime(result)"
                 data-item-reading-time
-                class="shrink-0 text-sm text-reading"
+                class="shrink-0 self-end leading-none text-xs text-reading"
               >({{ digestReadingTime(result) }})</span>
             </div>
             <p class="text-xs text-muted-foreground truncate" data-item-count>{{ result.item_count }} items</p>
@@ -218,10 +222,11 @@ function onSelect(e: MouseEvent, result: DigestResult) {
           <!-- Top right corner: the publish time gives way to the mark-read
                chevrons on hover. Every row gets them, whatever its status, so
                the action is in the same place on every item. Neither chevron
-               marks the row being hovered — only the rows beyond it. -->
-          <span class="shrink-0 mt-0.5 relative flex items-center justify-end h-4">
+               marks the row being hovered — only the rows beyond it. Fixed width
+               for the same reason as the item rows: see the comment there. -->
+          <span class="shrink-0 mt-1 relative flex items-center justify-end gap-1.5 h-4 min-w-[2.375rem]">
             <span
-              class="text-[10px] text-muted-foreground/70 group-hover:hidden"
+              class="leading-none text-[10px] text-muted-foreground/70 group-hover:hidden"
               data-item-time
               :title="absoluteTime(result.created_at)"
             >{{ relativeTime(result.created_at) }}</span>
