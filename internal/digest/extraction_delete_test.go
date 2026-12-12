@@ -136,7 +136,13 @@ func TestClearedItemKeepsOriginalContentThroughExtractionPass(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("failed to set extraction: %v", err)
 	}
-	if _, err := queries.ClearItemExtraction(ctx, item.ID); err != nil {
+	// Deleting the extraction falls back to the feed body, so the count is
+	// re-measured from it (2 words: "Original body").
+	recount := int64(2)
+	if _, err := queries.ClearItemExtraction(ctx, store.ClearItemExtractionParams{
+		WordCount: &recount,
+		ID:        item.ID,
+	}); err != nil {
 		t.Fatalf("failed to clear extraction: %v", err)
 	}
 	// The digest path works from rows it loaded from the DB, so the in-memory

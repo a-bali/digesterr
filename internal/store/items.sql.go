@@ -12,8 +12,13 @@ import (
 )
 
 const clearItemExtraction = `-- name: ClearItemExtraction :one
-UPDATE items SET extract_content = '', extract_status = 'cleared', extract_retries = 0, extract_date = NULL, updated_at = DATETIME('now') WHERE id = ? RETURNING id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved
+UPDATE items SET extract_content = '', extract_status = 'cleared', extract_retries = 0, word_count = ?, extract_date = NULL, updated_at = DATETIME('now') WHERE id = ? RETURNING id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved, word_count
 `
+
+type ClearItemExtractionParams struct {
+	WordCount *int64 `json:"word_count"`
+	ID        int64  `json:"id"`
+}
 
 // Drop an extracted body so the item falls back to its original content.
 // extract_status = 'cleared' is a deliberate marker, not an empty string:
@@ -21,8 +26,8 @@ UPDATE items SET extract_content = '', extract_status = 'cleared', extract_retri
 // ListItemsNeedingExtraction and the digest generator's per-item check), so an
 // empty status would be indistinguishable from "never extracted" and the next
 // extraction pass would fetch the body straight back, undoing the user's delete.
-func (q *Queries) ClearItemExtraction(ctx context.Context, id int64) (Item, error) {
-	row := q.db.QueryRowContext(ctx, clearItemExtraction, id)
+func (q *Queries) ClearItemExtraction(ctx context.Context, arg ClearItemExtractionParams) (Item, error) {
+	row := q.db.QueryRowContext(ctx, clearItemExtraction, arg.WordCount, arg.ID)
 	var i Item
 	err := row.Scan(
 		&i.ID,
@@ -46,6 +51,7 @@ func (q *Queries) ClearItemExtraction(ctx context.Context, id int64) (Item, erro
 		&i.ExtractRetries,
 		&i.ExtractDate,
 		&i.IsSaved,
+		&i.WordCount,
 	)
 	return i, err
 }
@@ -112,9 +118,9 @@ func (q *Queries) CountStarredItems(ctx context.Context, userID int64) (int64, e
 }
 
 const createItem = `-- name: CreateItem :one
-INSERT INTO items (feed_id, hash, title, url, content, comment_url, author, published_at, points, comments_count, status)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved
+INSERT INTO items (feed_id, hash, title, url, content, comment_url, author, published_at, points, comments_count, status, word_count)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved, word_count
 `
 
 type CreateItemParams struct {
@@ -129,6 +135,7 @@ type CreateItemParams struct {
 	Points        int64        `json:"points"`
 	CommentsCount int64        `json:"comments_count"`
 	Status        string       `json:"status"`
+	WordCount     *int64       `json:"word_count"`
 }
 
 func (q *Queries) CreateItem(ctx context.Context, arg CreateItemParams) (Item, error) {
@@ -144,6 +151,7 @@ func (q *Queries) CreateItem(ctx context.Context, arg CreateItemParams) (Item, e
 		arg.Points,
 		arg.CommentsCount,
 		arg.Status,
+		arg.WordCount,
 	)
 	var i Item
 	err := row.Scan(
@@ -168,13 +176,14 @@ func (q *Queries) CreateItem(ctx context.Context, arg CreateItemParams) (Item, e
 		&i.ExtractRetries,
 		&i.ExtractDate,
 		&i.IsSaved,
+		&i.WordCount,
 	)
 	return i, err
 }
 
 const createItemIfNotExists = `-- name: CreateItemIfNotExists :one
-INSERT OR IGNORE INTO items (feed_id, hash, title, url, content, comment_url, author, published_at, points, comments_count, status)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unread')
+INSERT OR IGNORE INTO items (feed_id, hash, title, url, content, comment_url, author, published_at, points, comments_count, status, word_count)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unread', ?)
 RETURNING id
 `
 
@@ -189,8 +198,13 @@ type CreateItemIfNotExistsParams struct {
 	PublishedAt   sql.NullTime `json:"published_at"`
 	Points        int64        `json:"points"`
 	CommentsCount int64        `json:"comments_count"`
+	WordCount     *int64       `json:"word_count"`
 }
 
+// word_count is measured from the body being inserted (feed.VisibleWords): the
+// reader's body arrives with the row, so the count is known at insert time and
+// there is no window where a fresh item shows no reading time. Existing rows
+// keep theirs; INSERT OR IGNORE does not update.
 func (q *Queries) CreateItemIfNotExists(ctx context.Context, arg CreateItemIfNotExistsParams) (int64, error) {
 	row := q.db.QueryRowContext(ctx, createItemIfNotExists,
 		arg.FeedID,
@@ -203,6 +217,7 @@ func (q *Queries) CreateItemIfNotExists(ctx context.Context, arg CreateItemIfNot
 		arg.PublishedAt,
 		arg.Points,
 		arg.CommentsCount,
+		arg.WordCount,
 	)
 	var id int64
 	err := row.Scan(&id)
@@ -269,7 +284,7 @@ func (q *Queries) DeleteUnkeptFeedItems(ctx context.Context, feedID int64) (int6
 }
 
 const getItem = `-- name: GetItem :one
-SELECT id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved FROM items WHERE id = ?
+SELECT id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved, word_count FROM items WHERE id = ?
 `
 
 func (q *Queries) GetItem(ctx context.Context, id int64) (Item, error) {
@@ -297,6 +312,7 @@ func (q *Queries) GetItem(ctx context.Context, id int64) (Item, error) {
 		&i.ExtractRetries,
 		&i.ExtractDate,
 		&i.IsSaved,
+		&i.WordCount,
 	)
 	return i, err
 }
@@ -318,7 +334,7 @@ func (q *Queries) GetItemTitleByHash(ctx context.Context, arg GetItemTitleByHash
 }
 
 const getItemWithFeedOwner = `-- name: GetItemWithFeedOwner :one
-SELECT i.id, i.feed_id, i.hash, i.title, i.url, i.content, i.author, i.comment_url, i.points, i.comments_count, i.published_at, i.status, i.fetched_at, i.created_at, i.updated_at, i.last_enriched_at, i.extract_content, i.extract_status, i.extract_retries, i.extract_date, i.is_saved FROM items i
+SELECT i.id, i.feed_id, i.hash, i.title, i.url, i.content, i.author, i.comment_url, i.points, i.comments_count, i.published_at, i.status, i.fetched_at, i.created_at, i.updated_at, i.last_enriched_at, i.extract_content, i.extract_status, i.extract_retries, i.extract_date, i.is_saved, i.word_count FROM items i
 JOIN feeds f ON f.id = i.feed_id
 WHERE i.id = ? AND f.user_id = ?
 `
@@ -353,6 +369,7 @@ func (q *Queries) GetItemWithFeedOwner(ctx context.Context, arg GetItemWithFeedO
 		&i.ExtractRetries,
 		&i.ExtractDate,
 		&i.IsSaved,
+		&i.WordCount,
 	)
 	return i, err
 }
@@ -436,7 +453,7 @@ func (q *Queries) GetUnreadCounts(ctx context.Context, userID int64) ([]GetUnrea
 }
 
 const listItemsByCategory = `-- name: ListItemsByCategory :many
-SELECT i.id, i.feed_id, i.hash, i.title, i.url, i.content, i.author, i.comment_url, i.points, i.comments_count, i.published_at, i.status, i.fetched_at, i.created_at, i.updated_at, i.last_enriched_at, i.extract_content, i.extract_status, i.extract_retries, i.extract_date, i.is_saved FROM items i
+SELECT i.id, i.feed_id, i.hash, i.title, i.url, i.content, i.author, i.comment_url, i.points, i.comments_count, i.published_at, i.status, i.fetched_at, i.created_at, i.updated_at, i.last_enriched_at, i.extract_content, i.extract_status, i.extract_retries, i.extract_date, i.is_saved, i.word_count FROM items i
 JOIN feeds f ON f.id = i.feed_id
 WHERE f.category = ? AND f.user_id = ?
 ORDER BY i.published_at DESC, i.created_at DESC
@@ -478,6 +495,7 @@ func (q *Queries) ListItemsByCategory(ctx context.Context, arg ListItemsByCatego
 			&i.ExtractRetries,
 			&i.ExtractDate,
 			&i.IsSaved,
+			&i.WordCount,
 		); err != nil {
 			return nil, err
 		}
@@ -493,7 +511,7 @@ func (q *Queries) ListItemsByCategory(ctx context.Context, arg ListItemsByCatego
 }
 
 const listItemsByCategoryPaginated = `-- name: ListItemsByCategoryPaginated :many
-SELECT i.id, i.feed_id, i.hash, i.title, i.url, i.content, i.author, i.comment_url, i.points, i.comments_count, i.published_at, i.status, i.fetched_at, i.created_at, i.updated_at, i.last_enriched_at, i.extract_content, i.extract_status, i.extract_retries, i.extract_date, i.is_saved FROM items i
+SELECT i.id, i.feed_id, i.hash, i.title, i.url, i.content, i.author, i.comment_url, i.points, i.comments_count, i.published_at, i.status, i.fetched_at, i.created_at, i.updated_at, i.last_enriched_at, i.extract_content, i.extract_status, i.extract_retries, i.extract_date, i.is_saved, i.word_count FROM items i
 JOIN feeds f ON f.id = i.feed_id
 WHERE f.category = ?1 AND f.user_id = ?2
   AND (CAST(?3 AS INTEGER) = 0 OR f.min_score = 0 OR i.points >= f.min_score)
@@ -548,6 +566,7 @@ func (q *Queries) ListItemsByCategoryPaginated(ctx context.Context, arg ListItem
 			&i.ExtractRetries,
 			&i.ExtractDate,
 			&i.IsSaved,
+			&i.WordCount,
 		); err != nil {
 			return nil, err
 		}
@@ -563,7 +582,7 @@ func (q *Queries) ListItemsByCategoryPaginated(ctx context.Context, arg ListItem
 }
 
 const listItemsByFeed = `-- name: ListItemsByFeed :many
-SELECT id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved FROM items WHERE feed_id = ? ORDER BY published_at DESC, created_at DESC
+SELECT id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved, word_count FROM items WHERE feed_id = ? ORDER BY published_at DESC, created_at DESC
 `
 
 func (q *Queries) ListItemsByFeed(ctx context.Context, feedID int64) ([]Item, error) {
@@ -597,6 +616,7 @@ func (q *Queries) ListItemsByFeed(ctx context.Context, feedID int64) ([]Item, er
 			&i.ExtractRetries,
 			&i.ExtractDate,
 			&i.IsSaved,
+			&i.WordCount,
 		); err != nil {
 			return nil, err
 		}
@@ -612,7 +632,7 @@ func (q *Queries) ListItemsByFeed(ctx context.Context, feedID int64) ([]Item, er
 }
 
 const listItemsByFeedAndStatus = `-- name: ListItemsByFeedAndStatus :many
-SELECT id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved FROM items WHERE feed_id = ? AND status = ? ORDER BY published_at DESC, created_at DESC
+SELECT id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved, word_count FROM items WHERE feed_id = ? AND status = ? ORDER BY published_at DESC, created_at DESC
 `
 
 type ListItemsByFeedAndStatusParams struct {
@@ -651,6 +671,7 @@ func (q *Queries) ListItemsByFeedAndStatus(ctx context.Context, arg ListItemsByF
 			&i.ExtractRetries,
 			&i.ExtractDate,
 			&i.IsSaved,
+			&i.WordCount,
 		); err != nil {
 			return nil, err
 		}
@@ -666,7 +687,7 @@ func (q *Queries) ListItemsByFeedAndStatus(ctx context.Context, arg ListItemsByF
 }
 
 const listItemsByFeedAndStatusPaginated = `-- name: ListItemsByFeedAndStatusPaginated :many
-SELECT id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved FROM items WHERE feed_id = ? AND status = ? ORDER BY published_at DESC, created_at DESC LIMIT ? OFFSET ?
+SELECT id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved, word_count FROM items WHERE feed_id = ? AND status = ? ORDER BY published_at DESC, created_at DESC LIMIT ? OFFSET ?
 `
 
 type ListItemsByFeedAndStatusPaginatedParams struct {
@@ -712,6 +733,7 @@ func (q *Queries) ListItemsByFeedAndStatusPaginated(ctx context.Context, arg Lis
 			&i.ExtractRetries,
 			&i.ExtractDate,
 			&i.IsSaved,
+			&i.WordCount,
 		); err != nil {
 			return nil, err
 		}
@@ -727,7 +749,7 @@ func (q *Queries) ListItemsByFeedAndStatusPaginated(ctx context.Context, arg Lis
 }
 
 const listItemsByFeedPaginated = `-- name: ListItemsByFeedPaginated :many
-SELECT id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved FROM items WHERE feed_id = ? ORDER BY published_at DESC, created_at DESC LIMIT ? OFFSET ?
+SELECT id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved, word_count FROM items WHERE feed_id = ? ORDER BY published_at DESC, created_at DESC LIMIT ? OFFSET ?
 `
 
 type ListItemsByFeedPaginatedParams struct {
@@ -767,6 +789,7 @@ func (q *Queries) ListItemsByFeedPaginated(ctx context.Context, arg ListItemsByF
 			&i.ExtractRetries,
 			&i.ExtractDate,
 			&i.IsSaved,
+			&i.WordCount,
 		); err != nil {
 			return nil, err
 		}
@@ -785,7 +808,7 @@ const listItemsByFeedSortedDateAsc = `-- name: ListItemsByFeedSortedDateAsc :man
 SELECT i.id, i.title, i.status, i.is_saved, i.published_at,
        substr(i.content, 1, 8192) AS content,
        substr(i.extract_content, 1, 8192) AS extract_content, i.extract_status,
-       i.points, i.comments_count, i.comment_url
+       i.points, i.comments_count, i.comment_url, i.word_count
 FROM items i
 WHERE feed_id = ?1
   AND (status = ?2 OR ?2 IS NULL)
@@ -822,6 +845,7 @@ type ListItemsByFeedSortedDateAscRow struct {
 	Points         int64        `json:"points"`
 	CommentsCount  int64        `json:"comments_count"`
 	CommentUrl     string       `json:"comment_url"`
+	WordCount      *int64       `json:"word_count"`
 }
 
 func (q *Queries) ListItemsByFeedSortedDateAsc(ctx context.Context, arg ListItemsByFeedSortedDateAscParams) ([]ListItemsByFeedSortedDateAscRow, error) {
@@ -852,6 +876,7 @@ func (q *Queries) ListItemsByFeedSortedDateAsc(ctx context.Context, arg ListItem
 			&i.Points,
 			&i.CommentsCount,
 			&i.CommentUrl,
+			&i.WordCount,
 		); err != nil {
 			return nil, err
 		}
@@ -870,7 +895,7 @@ const listItemsByFeedSortedDateDesc = `-- name: ListItemsByFeedSortedDateDesc :m
 SELECT i.id, i.title, i.status, i.is_saved, i.published_at,
        substr(i.content, 1, 8192) AS content,
        substr(i.extract_content, 1, 8192) AS extract_content, i.extract_status,
-       i.points, i.comments_count, i.comment_url
+       i.points, i.comments_count, i.comment_url, i.word_count
 FROM items i
 WHERE feed_id = ?1
   AND (status = ?2 OR ?2 IS NULL)
@@ -907,6 +932,7 @@ type ListItemsByFeedSortedDateDescRow struct {
 	Points         int64        `json:"points"`
 	CommentsCount  int64        `json:"comments_count"`
 	CommentUrl     string       `json:"comment_url"`
+	WordCount      *int64       `json:"word_count"`
 }
 
 // Preview query for the middle pane: excludes hash, url, author, and
@@ -946,6 +972,7 @@ func (q *Queries) ListItemsByFeedSortedDateDesc(ctx context.Context, arg ListIte
 			&i.Points,
 			&i.CommentsCount,
 			&i.CommentUrl,
+			&i.WordCount,
 		); err != nil {
 			return nil, err
 		}
@@ -964,7 +991,7 @@ const listItemsByFeedSortedScoreAsc = `-- name: ListItemsByFeedSortedScoreAsc :m
 SELECT i.id, i.title, i.status, i.is_saved, i.published_at,
        substr(i.content, 1, 8192) AS content,
        substr(i.extract_content, 1, 8192) AS extract_content, i.extract_status,
-       i.points, i.comments_count, i.comment_url
+       i.points, i.comments_count, i.comment_url, i.word_count
 FROM items i
 WHERE feed_id = ?1
   AND (status = ?2 OR ?2 IS NULL)
@@ -1001,6 +1028,7 @@ type ListItemsByFeedSortedScoreAscRow struct {
 	Points         int64        `json:"points"`
 	CommentsCount  int64        `json:"comments_count"`
 	CommentUrl     string       `json:"comment_url"`
+	WordCount      *int64       `json:"word_count"`
 }
 
 func (q *Queries) ListItemsByFeedSortedScoreAsc(ctx context.Context, arg ListItemsByFeedSortedScoreAscParams) ([]ListItemsByFeedSortedScoreAscRow, error) {
@@ -1031,6 +1059,7 @@ func (q *Queries) ListItemsByFeedSortedScoreAsc(ctx context.Context, arg ListIte
 			&i.Points,
 			&i.CommentsCount,
 			&i.CommentUrl,
+			&i.WordCount,
 		); err != nil {
 			return nil, err
 		}
@@ -1049,7 +1078,7 @@ const listItemsByFeedSortedScoreDesc = `-- name: ListItemsByFeedSortedScoreDesc 
 SELECT i.id, i.title, i.status, i.is_saved, i.published_at,
        substr(i.content, 1, 8192) AS content,
        substr(i.extract_content, 1, 8192) AS extract_content, i.extract_status,
-       i.points, i.comments_count, i.comment_url
+       i.points, i.comments_count, i.comment_url, i.word_count
 FROM items i
 WHERE feed_id = ?1
   AND (status = ?2 OR ?2 IS NULL)
@@ -1086,6 +1115,7 @@ type ListItemsByFeedSortedScoreDescRow struct {
 	Points         int64        `json:"points"`
 	CommentsCount  int64        `json:"comments_count"`
 	CommentUrl     string       `json:"comment_url"`
+	WordCount      *int64       `json:"word_count"`
 }
 
 func (q *Queries) ListItemsByFeedSortedScoreDesc(ctx context.Context, arg ListItemsByFeedSortedScoreDescParams) ([]ListItemsByFeedSortedScoreDescRow, error) {
@@ -1116,6 +1146,7 @@ func (q *Queries) ListItemsByFeedSortedScoreDesc(ctx context.Context, arg ListIt
 			&i.Points,
 			&i.CommentsCount,
 			&i.CommentUrl,
+			&i.WordCount,
 		); err != nil {
 			return nil, err
 		}
@@ -1131,7 +1162,7 @@ func (q *Queries) ListItemsByFeedSortedScoreDesc(ctx context.Context, arg ListIt
 }
 
 const listItemsByFeedStreamPage = `-- name: ListItemsByFeedStreamPage :many
-SELECT items.id, items.feed_id, items.hash, items.title, items.url, items.content, items.author, items.comment_url, items.points, items.comments_count, items.published_at, items.status, items.fetched_at, items.created_at, items.updated_at, items.last_enriched_at, items.extract_content, items.extract_status, items.extract_retries, items.extract_date, items.is_saved FROM items
+SELECT items.id, items.feed_id, items.hash, items.title, items.url, items.content, items.author, items.comment_url, items.points, items.comments_count, items.published_at, items.status, items.fetched_at, items.created_at, items.updated_at, items.last_enriched_at, items.extract_content, items.extract_status, items.extract_retries, items.extract_date, items.is_saved, items.word_count FROM items
 JOIN feeds f ON f.id = items.feed_id
 WHERE items.feed_id = ?1
   AND (CAST(?2 AS INTEGER) = 0 OR f.min_score = 0 OR items.points >= f.min_score)
@@ -1186,6 +1217,7 @@ func (q *Queries) ListItemsByFeedStreamPage(ctx context.Context, arg ListItemsBy
 			&i.ExtractRetries,
 			&i.ExtractDate,
 			&i.IsSaved,
+			&i.WordCount,
 		); err != nil {
 			return nil, err
 		}
@@ -1201,7 +1233,7 @@ func (q *Queries) ListItemsByFeedStreamPage(ctx context.Context, arg ListItemsBy
 }
 
 const listItemsByHashesForEnrichment = `-- name: ListItemsByHashesForEnrichment :many
-SELECT id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved FROM items
+SELECT id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved, word_count FROM items
 WHERE feed_id = ?1
   AND hash IN (SELECT value FROM json_each(?2))
 `
@@ -1253,6 +1285,7 @@ func (q *Queries) ListItemsByHashesForEnrichment(ctx context.Context, arg ListIt
 			&i.ExtractRetries,
 			&i.ExtractDate,
 			&i.IsSaved,
+			&i.WordCount,
 		); err != nil {
 			return nil, err
 		}
@@ -1268,7 +1301,7 @@ func (q *Queries) ListItemsByHashesForEnrichment(ctx context.Context, arg ListIt
 }
 
 const listItemsByUserRead = `-- name: ListItemsByUserRead :many
-SELECT i.id, i.feed_id, i.hash, i.title, i.url, i.content, i.author, i.comment_url, i.points, i.comments_count, i.published_at, i.status, i.fetched_at, i.created_at, i.updated_at, i.last_enriched_at, i.extract_content, i.extract_status, i.extract_retries, i.extract_date, i.is_saved FROM items i
+SELECT i.id, i.feed_id, i.hash, i.title, i.url, i.content, i.author, i.comment_url, i.points, i.comments_count, i.published_at, i.status, i.fetched_at, i.created_at, i.updated_at, i.last_enriched_at, i.extract_content, i.extract_status, i.extract_retries, i.extract_date, i.is_saved, i.word_count FROM items i
 JOIN feeds f ON f.id = i.feed_id
 WHERE f.user_id = ? AND i.status IN ('read', 'digested')
 ORDER BY i.published_at DESC, i.created_at DESC
@@ -1305,6 +1338,7 @@ func (q *Queries) ListItemsByUserRead(ctx context.Context, userID int64) ([]Item
 			&i.ExtractRetries,
 			&i.ExtractDate,
 			&i.IsSaved,
+			&i.WordCount,
 		); err != nil {
 			return nil, err
 		}
@@ -1320,7 +1354,7 @@ func (q *Queries) ListItemsByUserRead(ctx context.Context, userID int64) ([]Item
 }
 
 const listItemsByUserReadPaginated = `-- name: ListItemsByUserReadPaginated :many
-SELECT i.id, i.feed_id, i.hash, i.title, i.url, i.content, i.author, i.comment_url, i.points, i.comments_count, i.published_at, i.status, i.fetched_at, i.created_at, i.updated_at, i.last_enriched_at, i.extract_content, i.extract_status, i.extract_retries, i.extract_date, i.is_saved FROM items i
+SELECT i.id, i.feed_id, i.hash, i.title, i.url, i.content, i.author, i.comment_url, i.points, i.comments_count, i.published_at, i.status, i.fetched_at, i.created_at, i.updated_at, i.last_enriched_at, i.extract_content, i.extract_status, i.extract_retries, i.extract_date, i.is_saved, i.word_count FROM items i
 JOIN feeds f ON f.id = i.feed_id
 WHERE f.user_id = ?1 AND i.status IN ('read', 'digested')
 ORDER BY COALESCE(i.published_at, i.fetched_at, i.created_at) DESC, i.created_at DESC
@@ -1366,6 +1400,7 @@ func (q *Queries) ListItemsByUserReadPaginated(ctx context.Context, arg ListItem
 			&i.ExtractRetries,
 			&i.ExtractDate,
 			&i.IsSaved,
+			&i.WordCount,
 		); err != nil {
 			return nil, err
 		}
@@ -1381,7 +1416,7 @@ func (q *Queries) ListItemsByUserReadPaginated(ctx context.Context, arg ListItem
 }
 
 const listItemsByUserStatus = `-- name: ListItemsByUserStatus :many
-SELECT i.id, i.feed_id, i.hash, i.title, i.url, i.content, i.author, i.comment_url, i.points, i.comments_count, i.published_at, i.status, i.fetched_at, i.created_at, i.updated_at, i.last_enriched_at, i.extract_content, i.extract_status, i.extract_retries, i.extract_date, i.is_saved FROM items i
+SELECT i.id, i.feed_id, i.hash, i.title, i.url, i.content, i.author, i.comment_url, i.points, i.comments_count, i.published_at, i.status, i.fetched_at, i.created_at, i.updated_at, i.last_enriched_at, i.extract_content, i.extract_status, i.extract_retries, i.extract_date, i.is_saved, i.word_count FROM items i
 JOIN feeds f ON f.id = i.feed_id
 WHERE f.user_id = ? AND i.status = ?
 ORDER BY i.published_at DESC, i.created_at DESC
@@ -1423,6 +1458,7 @@ func (q *Queries) ListItemsByUserStatus(ctx context.Context, arg ListItemsByUser
 			&i.ExtractRetries,
 			&i.ExtractDate,
 			&i.IsSaved,
+			&i.WordCount,
 		); err != nil {
 			return nil, err
 		}
@@ -1438,7 +1474,7 @@ func (q *Queries) ListItemsByUserStatus(ctx context.Context, arg ListItemsByUser
 }
 
 const listItemsByUserStatusPaginated = `-- name: ListItemsByUserStatusPaginated :many
-SELECT i.id, i.feed_id, i.hash, i.title, i.url, i.content, i.author, i.comment_url, i.points, i.comments_count, i.published_at, i.status, i.fetched_at, i.created_at, i.updated_at, i.last_enriched_at, i.extract_content, i.extract_status, i.extract_retries, i.extract_date, i.is_saved FROM items i
+SELECT i.id, i.feed_id, i.hash, i.title, i.url, i.content, i.author, i.comment_url, i.points, i.comments_count, i.published_at, i.status, i.fetched_at, i.created_at, i.updated_at, i.last_enriched_at, i.extract_content, i.extract_status, i.extract_retries, i.extract_date, i.is_saved, i.word_count FROM items i
 JOIN feeds f ON f.id = i.feed_id
 WHERE f.user_id = ?1
   AND (i.status = ?2 OR ?2 = '')
@@ -1503,6 +1539,7 @@ func (q *Queries) ListItemsByUserStatusPaginated(ctx context.Context, arg ListIt
 			&i.ExtractRetries,
 			&i.ExtractDate,
 			&i.IsSaved,
+			&i.WordCount,
 		); err != nil {
 			return nil, err
 		}
@@ -1518,7 +1555,7 @@ func (q *Queries) ListItemsByUserStatusPaginated(ctx context.Context, arg ListIt
 }
 
 const listItemsNeedingExtraction = `-- name: ListItemsNeedingExtraction :many
-SELECT id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved FROM items WHERE feed_id = ? AND url != '' AND extract_status IN ('pending', 'failed') AND extract_retries < 3 ORDER BY extract_retries ASC, published_at DESC
+SELECT id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved, word_count FROM items WHERE feed_id = ? AND url != '' AND extract_status IN ('pending', 'failed') AND extract_retries < 3 ORDER BY extract_retries ASC, published_at DESC
 `
 
 func (q *Queries) ListItemsNeedingExtraction(ctx context.Context, feedID int64) ([]Item, error) {
@@ -1552,6 +1589,7 @@ func (q *Queries) ListItemsNeedingExtraction(ctx context.Context, feedID int64) 
 			&i.ExtractRetries,
 			&i.ExtractDate,
 			&i.IsSaved,
+			&i.WordCount,
 		); err != nil {
 			return nil, err
 		}
@@ -1567,7 +1605,7 @@ func (q *Queries) ListItemsNeedingExtraction(ctx context.Context, feedID int64) 
 }
 
 const listItemsNeedingReadability = `-- name: ListItemsNeedingReadability :many
-SELECT id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved FROM items WHERE feed_id = ? AND content != '' AND extract_status = '' ORDER BY published_at DESC
+SELECT id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved, word_count FROM items WHERE feed_id = ? AND content != '' AND extract_status = '' ORDER BY published_at DESC
 `
 
 // Items on a readability feed whose body has not been processed yet.
@@ -1610,6 +1648,58 @@ func (q *Queries) ListItemsNeedingReadability(ctx context.Context, feedID int64)
 			&i.ExtractRetries,
 			&i.ExtractDate,
 			&i.IsSaved,
+			&i.WordCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listItemsNeedingWordCount = `-- name: ListItemsNeedingWordCount :many
+SELECT id, content, extract_content, extract_status FROM items
+WHERE word_count IS NULL
+ORDER BY id
+LIMIT ?
+`
+
+type ListItemsNeedingWordCountRow struct {
+	ID             int64  `json:"id"`
+	Content        string `json:"content"`
+	ExtractContent string `json:"extract_content"`
+	ExtractStatus  string `json:"extract_status"`
+}
+
+// Unmeasured rows, for the backfill pass that fills items.word_count.
+//
+// NULL is the only "not measured" marker, so this is idempotent without a
+// second column: a measured row carries a number (0 included) and is never
+// selected again. Ordered by id so a batch pass walks the table once in a
+// stable order rather than re-reading the same arbitrary rows.
+//
+// The body columns are selected whole (not substr'd): the count must describe
+// the body the reader can open, and a prefix would understate it.
+func (q *Queries) ListItemsNeedingWordCount(ctx context.Context, limit int64) ([]ListItemsNeedingWordCountRow, error) {
+	rows, err := q.db.QueryContext(ctx, listItemsNeedingWordCount, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListItemsNeedingWordCountRow{}
+	for rows.Next() {
+		var i ListItemsNeedingWordCountRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Content,
+			&i.ExtractContent,
+			&i.ExtractStatus,
 		); err != nil {
 			return nil, err
 		}
@@ -1625,7 +1715,7 @@ func (q *Queries) ListItemsNeedingReadability(ctx context.Context, feedID int64)
 }
 
 const listReadabilityRejections = `-- name: ListReadabilityRejections :many
-SELECT id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved FROM items WHERE feed_id = ? AND extract_status = 'failed' AND extract_retries = 1 AND extract_content LIKE 'readability declined its output%' ORDER BY published_at DESC
+SELECT id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved, word_count FROM items WHERE feed_id = ? AND extract_status = 'failed' AND extract_retries = 1 AND extract_content LIKE 'readability declined its output%' ORDER BY published_at DESC
 `
 
 // Items a readability feed rejected, to be re-judged after the guard changed.
@@ -1676,6 +1766,7 @@ func (q *Queries) ListReadabilityRejections(ctx context.Context, feedID int64) (
 			&i.ExtractRetries,
 			&i.ExtractDate,
 			&i.IsSaved,
+			&i.WordCount,
 		); err != nil {
 			return nil, err
 		}
@@ -1693,7 +1784,7 @@ func (q *Queries) ListReadabilityRejections(ctx context.Context, feedID int64) (
 const listSavedItemsByUser = `-- name: ListSavedItemsByUser :many
 SELECT i.id, i.title, substr(i.content, 1, 8192) AS content, i.comment_url, i.points, i.comments_count,
        i.published_at, i.status, i.is_saved, substr(i.extract_content, 1, 8192) AS extract_content, i.extract_status,
-       i.feed_id, f.name AS feed_name, f.type AS feed_type
+       i.feed_id, f.name AS feed_name, f.type AS feed_type, i.word_count
 FROM items i
 JOIN feeds f ON f.id = i.feed_id
 WHERE f.user_id = ?1 AND i.is_saved = 1
@@ -1724,6 +1815,7 @@ type ListSavedItemsByUserRow struct {
 	FeedID         int64        `json:"feed_id"`
 	FeedName       string       `json:"feed_name"`
 	FeedType       string       `json:"feed_type"`
+	WordCount      *int64       `json:"word_count"`
 }
 
 // The Saved view, assembled server-side in one query instead of N per-feed
@@ -1768,6 +1860,7 @@ func (q *Queries) ListSavedItemsByUser(ctx context.Context, arg ListSavedItemsBy
 			&i.FeedID,
 			&i.FeedName,
 			&i.FeedType,
+			&i.WordCount,
 		); err != nil {
 			return nil, err
 		}
@@ -1785,7 +1878,7 @@ func (q *Queries) ListSavedItemsByUser(ctx context.Context, arg ListSavedItemsBy
 const listSavedItemsByUserAsc = `-- name: ListSavedItemsByUserAsc :many
 SELECT i.id, i.title, substr(i.content, 1, 8192) AS content, i.comment_url, i.points, i.comments_count,
        i.published_at, i.status, i.is_saved, substr(i.extract_content, 1, 8192) AS extract_content, i.extract_status,
-       i.feed_id, f.name AS feed_name, f.type AS feed_type
+       i.feed_id, f.name AS feed_name, f.type AS feed_type, i.word_count
 FROM items i
 JOIN feeds f ON f.id = i.feed_id
 WHERE f.user_id = ?1 AND i.is_saved = 1
@@ -1816,6 +1909,7 @@ type ListSavedItemsByUserAscRow struct {
 	FeedID         int64        `json:"feed_id"`
 	FeedName       string       `json:"feed_name"`
 	FeedType       string       `json:"feed_type"`
+	WordCount      *int64       `json:"word_count"`
 }
 
 // Oldest-first twin of ListSavedItemsByUser, selected by sort=date_asc. sqlc
@@ -1856,6 +1950,7 @@ func (q *Queries) ListSavedItemsByUserAsc(ctx context.Context, arg ListSavedItem
 			&i.FeedID,
 			&i.FeedName,
 			&i.FeedType,
+			&i.WordCount,
 		); err != nil {
 			return nil, err
 		}
@@ -1871,7 +1966,7 @@ func (q *Queries) ListSavedItemsByUserAsc(ctx context.Context, arg ListSavedItem
 }
 
 const listUnreadItemsForEnrichment = `-- name: ListUnreadItemsForEnrichment :many
-SELECT id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved FROM items WHERE feed_id = ? AND status = 'unread' AND fetched_at > ? AND (last_enriched_at IS NULL OR last_enriched_at < ?) ORDER BY last_enriched_at IS NULL DESC, last_enriched_at ASC, published_at DESC
+SELECT id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved, word_count FROM items WHERE feed_id = ? AND status = 'unread' AND fetched_at > ? AND (last_enriched_at IS NULL OR last_enriched_at < ?) ORDER BY last_enriched_at IS NULL DESC, last_enriched_at ASC, published_at DESC
 `
 
 type ListUnreadItemsForEnrichmentParams struct {
@@ -1911,6 +2006,7 @@ func (q *Queries) ListUnreadItemsForEnrichment(ctx context.Context, arg ListUnre
 			&i.ExtractRetries,
 			&i.ExtractDate,
 			&i.IsSaved,
+			&i.WordCount,
 		); err != nil {
 			return nil, err
 		}
@@ -2433,7 +2529,7 @@ SET is_saved = ?1,
     status = CASE WHEN ?2 = 1 AND status = 'unread' THEN 'read' ELSE status END,
     updated_at = DATETIME('now')
 WHERE id = ?3
-RETURNING id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved
+RETURNING id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved, word_count
 `
 
 type SetItemSavedParams struct {
@@ -2477,6 +2573,7 @@ func (q *Queries) SetItemSaved(ctx context.Context, arg SetItemSavedParams) (Ite
 		&i.ExtractRetries,
 		&i.ExtractDate,
 		&i.IsSaved,
+		&i.WordCount,
 	)
 	return i, err
 }
@@ -2507,22 +2604,42 @@ func (q *Queries) SetItemSavedByIDs(ctx context.Context, arg SetItemSavedByIDsPa
 	return result.RowsAffected()
 }
 
+const setItemWordCount = `-- name: SetItemWordCount :exec
+UPDATE items SET word_count = ? WHERE id = ?
+`
+
+type SetItemWordCountParams struct {
+	WordCount *int64 `json:"word_count"`
+	ID        int64  `json:"id"`
+}
+
+func (q *Queries) SetItemWordCount(ctx context.Context, arg SetItemWordCountParams) error {
+	_, err := q.db.ExecContext(ctx, setItemWordCount, arg.WordCount, arg.ID)
+	return err
+}
+
 const updateItemExtraction = `-- name: UpdateItemExtraction :one
-UPDATE items SET extract_content = ?, extract_status = ?, extract_retries = ?, extract_date = DATETIME('now'), updated_at = DATETIME('now') WHERE id = ? RETURNING id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved
+UPDATE items SET extract_content = ?, extract_status = ?, extract_retries = ?, word_count = ?, extract_date = DATETIME('now'), updated_at = DATETIME('now') WHERE id = ? RETURNING id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved, word_count
 `
 
 type UpdateItemExtractionParams struct {
 	ExtractContent string `json:"extract_content"`
 	ExtractStatus  string `json:"extract_status"`
 	ExtractRetries int64  `json:"extract_retries"`
+	WordCount      *int64 `json:"word_count"`
 	ID             int64  `json:"id"`
 }
 
+// word_count is REQUIRED: writing the extracted body changes which body the
+// reader sees, so the measured count has to move with it in the same statement
+// (see feed.VisibleWords). Marking an extraction 'pending' passes the count of
+// the body that is left on screen, not 0.
 func (q *Queries) UpdateItemExtraction(ctx context.Context, arg UpdateItemExtractionParams) (Item, error) {
 	row := q.db.QueryRowContext(ctx, updateItemExtraction,
 		arg.ExtractContent,
 		arg.ExtractStatus,
 		arg.ExtractRetries,
+		arg.WordCount,
 		arg.ID,
 	)
 	var i Item
@@ -2548,6 +2665,7 @@ func (q *Queries) UpdateItemExtraction(ctx context.Context, arg UpdateItemExtrac
 		&i.ExtractRetries,
 		&i.ExtractDate,
 		&i.IsSaved,
+		&i.WordCount,
 	)
 	return i, err
 }
@@ -2556,7 +2674,7 @@ const updateItemPointsAndComments = `-- name: UpdateItemPointsAndComments :one
 UPDATE items
 SET points = ?, comments_count = ?, comment_url = ?, updated_at = DATETIME('now'), last_enriched_at = DATETIME('now')
 WHERE id = ?
-RETURNING id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved
+RETURNING id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved, word_count
 `
 
 type UpdateItemPointsAndCommentsParams struct {
@@ -2596,6 +2714,7 @@ func (q *Queries) UpdateItemPointsAndComments(ctx context.Context, arg UpdateIte
 		&i.ExtractRetries,
 		&i.ExtractDate,
 		&i.IsSaved,
+		&i.WordCount,
 	)
 	return i, err
 }
@@ -2604,7 +2723,7 @@ const updateItemStatus = `-- name: UpdateItemStatus :one
 UPDATE items
 SET status = ?, updated_at = DATETIME('now')
 WHERE id = ?
-RETURNING id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved
+RETURNING id, feed_id, hash, title, url, content, author, comment_url, points, comments_count, published_at, status, fetched_at, created_at, updated_at, last_enriched_at, extract_content, extract_status, extract_retries, extract_date, is_saved, word_count
 `
 
 type UpdateItemStatusParams struct {
@@ -2637,6 +2756,7 @@ func (q *Queries) UpdateItemStatus(ctx context.Context, arg UpdateItemStatusPara
 		&i.ExtractRetries,
 		&i.ExtractDate,
 		&i.IsSaved,
+		&i.WordCount,
 	)
 	return i, err
 }

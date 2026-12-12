@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { parseDate, relativeTime, absoluteTime, feedIcon } from './format'
+import { parseDate, relativeTime, absoluteTime, feedIcon, readingTime, WORDS_PER_MINUTE } from './format'
 
 afterEach(() => {
   vi.useRealTimers()
@@ -69,5 +69,36 @@ describe('feedIcon', () => {
 
   it('returns empty for bad url', () => {
     expect(feedIcon({ type: 'rss', url: 'not a url' })).toBe('')
+  })
+})
+
+describe('readingTime', () => {
+  // The label renders as `title (3m)`, so the empty cases matter as much as the
+  // formatted ones: '' must mean "render nothing", never '0m' or '(NaN) (m)'.
+  it('renders nothing for an unmeasured or empty body', () => {
+    expect(readingTime(undefined)).toBe('')
+    expect(readingTime(null)).toBe('')
+    expect(readingTime(0)).toBe('')
+    expect(readingTime(-5)).toBe('')
+  })
+
+  it('never rounds a short read down to zero minutes', () => {
+    expect(readingTime(1)).toBe('1m')
+    expect(readingTime(WORDS_PER_MINUTE)).toBe('1m')
+    expect(readingTime(WORDS_PER_MINUTE + 1)).toBe('2m')
+  })
+
+  it('formats minutes up to an hour', () => {
+    expect(readingTime(600)).toBe('3m')            // 3 minutes
+    expect(readingTime(2000)).toBe('10m')
+    expect(readingTime(WORDS_PER_MINUTE * 59)).toBe('59m')
+    expect(readingTime(WORDS_PER_MINUTE * 60)).toBe('1h+')
+  })
+
+  it('collapses anything over an hour into a whole hours-plus label', () => {
+    // The user's chosen format: no minutes past the hour, just a lower bound.
+    expect(readingTime(WORDS_PER_MINUTE * 61)).toBe('1h+')
+    expect(readingTime(WORDS_PER_MINUTE * 119)).toBe('1h+')
+    expect(readingTime(WORDS_PER_MINUTE * 120)).toBe('2h+')
   })
 })

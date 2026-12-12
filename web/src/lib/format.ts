@@ -51,6 +51,28 @@ export function absoluteTime(val: any): string {
   return d.toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 }
 
+// Reading time, from a word count measured server-side (see items.word_count).
+//
+// The row renders this in parentheses straight after the title, so it stays as
+// short as the row's density allows: '3m', then '1h+' once the estimate passes
+// the hour. Minutes beyond the hour are deliberately dropped: the row is narrow,
+// and an hour-reading is already a category, not a measurement.
+//
+// Returns '' when the count is unknown (null/undefined) or zero — a row with
+// nothing measured, or nothing to read, must show no label at all, never '0m'.
+//
+// 200 wpm is the common default. It is a constant here rather than a setting:
+// the server stores the word count, so making the rate user-configurable later
+// is a pure display change with no schema or backfill consequence.
+export const WORDS_PER_MINUTE = 200
+
+export function readingTime(wordCount?: number | null): string {
+  if (!wordCount || wordCount <= 0) return ''
+  const minutes = Math.max(1, Math.ceil(wordCount / WORDS_PER_MINUTE))
+  if (minutes < 60) return `${minutes}m`
+  return `${Math.floor(minutes / 60)}h+`
+}
+
 // Feed favicon URL; returns '' when none can be derived.
 export function feedIcon(feed: { type: string; url: string }): string {
   if (feed.type === 'hn') return 'https://news.ycombinator.com/favicon.ico'

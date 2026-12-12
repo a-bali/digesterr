@@ -4,4 +4,9 @@
 -- description holding nothing but a "Comments" link, so the post text of an
 -- Ask HN / Show HN / text-only story has to be filled in from the HN API.
 -- Kept as its own query so callers can write content without touching scores.
-UPDATE items SET content = @content, updated_at = DATETIME('now') WHERE id = @id;
+--
+-- word_count is REQUIRED, not optional: the body the reader sees just changed,
+-- so its measured word count has to change with it. Making it a parameter means
+-- the compiler forces every caller to supply it, instead of a separate UPDATE
+-- that a new write path can forget. See feed.VisibleWords.
+UPDATE items SET content = @content, word_count = @word_count, updated_at = DATETIME('now') WHERE id = @id;

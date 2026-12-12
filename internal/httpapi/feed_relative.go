@@ -163,7 +163,7 @@ func (s *Server) handleListMultiFeedItems(w http.ResponseWriter, r *http.Request
 	queryStr := fmt.Sprintf(
 		"SELECT i.id, i.title, substr(i.content, 1, 8192) AS content, i.comment_url, i.points, i.comments_count, "+
 			"i.published_at, i.status, i.is_saved, substr(i.extract_content, 1, 8192) AS extract_content, i.extract_status, "+
-			"f.name AS feed_name, f.type AS feed_type FROM items i "+
+			"f.name AS feed_name, f.type AS feed_type, i.word_count FROM items i "+
 			"JOIN feeds f ON f.id = i.feed_id WHERE %s ORDER BY %s LIMIT ? OFFSET ?",
 		whereClause, orderClause,
 	)
@@ -213,6 +213,7 @@ func (s *Server) handleListMultiFeedItems(w http.ResponseWriter, r *http.Request
 			ExtractStatus:  colStr(colMap["extract_status"]),
 			FeedName:       colStr(colMap["feed_name"]),
 			FeedType:       colStr(colMap["feed_type"]),
+			WordCount:      nullableInt64(colMap["word_count"]),
 		}
 		// Same server-side flattening as the single-feed list: the row shows
 		// plain text, and the stored bodies are HTML.
@@ -433,6 +434,18 @@ func colInt64(v interface{}) int64 {
 	default:
 		return 0
 	}
+}
+
+// nullableInt64 extracts a nullable integer from a scanned column value. An
+// unmeasured NULL stays nil rather than collapsing to 0: 0 is a real value (an
+// item whose body has no words), so flattening the two would make the row claim
+// "no reading time" for something nobody has measured yet.
+func nullableInt64(v interface{}) *int64 {
+	if v == nil {
+		return nil
+	}
+	n := colInt64(v)
+	return &n
 }
 
 // colStr extracts a string from a scanned column value.

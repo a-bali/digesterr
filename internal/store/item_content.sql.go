@@ -10,12 +10,13 @@ import (
 )
 
 const updateItemContent = `-- name: UpdateItemContent :exec
-UPDATE items SET content = ?1, updated_at = DATETIME('now') WHERE id = ?2
+UPDATE items SET content = ?1, word_count = ?2, updated_at = DATETIME('now') WHERE id = ?3
 `
 
 type UpdateItemContentParams struct {
-	Content string `json:"content"`
-	ID      int64  `json:"id"`
+	Content   string `json:"content"`
+	WordCount *int64 `json:"word_count"`
+	ID        int64  `json:"id"`
 }
 
 // Persist a body supplied by an enricher rather than by the feed payload.
@@ -23,7 +24,12 @@ type UpdateItemContentParams struct {
 // description holding nothing but a "Comments" link, so the post text of an
 // Ask HN / Show HN / text-only story has to be filled in from the HN API.
 // Kept as its own query so callers can write content without touching scores.
+//
+// word_count is REQUIRED, not optional: the body the reader sees just changed,
+// so its measured word count has to change with it. Making it a parameter means
+// the compiler forces every caller to supply it, instead of a separate UPDATE
+// that a new write path can forget. See feed.VisibleWords.
 func (q *Queries) UpdateItemContent(ctx context.Context, arg UpdateItemContentParams) error {
-	_, err := q.db.ExecContext(ctx, updateItemContent, arg.Content, arg.ID)
+	_, err := q.db.ExecContext(ctx, updateItemContent, arg.Content, arg.WordCount, arg.ID)
 	return err
 }

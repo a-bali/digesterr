@@ -468,6 +468,9 @@ func (s *Server) handleListAllDigestResults(w http.ResponseWriter, r *http.Reque
 		ConfigName string `json:"config_name"`
 		Title      string `json:"title"`
 		ItemCount  int64  `json:"item_count"`
+		// ReadWords: see the per-config list. Null means "not known yet"
+		// (no linked items, or some still unmeasured), never "zero words".
+		ReadWords *int64 `json:"read_words"`
 	}
 	items := make([]resultPreview, len(results))
 	for i, r := range results {
@@ -481,6 +484,20 @@ func (s *Server) handleListAllDigestResults(w http.ResponseWriter, r *http.Reque
 			Title:      r.Title,
 			ItemCount:  r.ItemCount,
 		}
+	}
+
+	// Same page-scoped reading-time lookup as the per-config list.
+	ids := make([]int64, len(items))
+	for i, it := range items {
+		ids[i] = it.ID
+	}
+	readWords, err := s.digestReadWords(r.Context(), ids)
+	if err != nil {
+		writeServerError(w, "failed to read digest lengths", err)
+		return
+	}
+	for i := range items {
+		items[i].ReadWords = readWords[items[i].ID]
 	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{

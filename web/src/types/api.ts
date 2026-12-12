@@ -66,6 +66,21 @@ export interface Item {
    * until the full item is fetched by opening it.
    */
   excerpt?: string
+  /**
+   * Words in the body the reader sees, measured server-side from the WHOLE body
+   * (see feed.VisibleWords); the row derives its reading time from it.
+   *
+   * Measured here rather than in the browser for the same reason as `excerpt`,
+   * but harder: the payload only carries the first 8 KB of each body, and on
+   * the real corpus that prefix holds 25% of the words in any article longer
+   * than 8 KB — a client-side count would read a long article as a short one.
+   *
+   * `null` means "not measured yet" (a row that predates the column and that
+   * the backfill has not reached). It is deliberately NOT 0: an item whose body
+   * has no words is a real, measured 0 and must not show a reading time either,
+   * but the two states are different facts.
+   */
+  word_count?: number | null
   extract_retries?: number
   extract_date?: string | null
 }
@@ -137,6 +152,8 @@ export interface DigestResultWithConfigName extends DigestResult {
   config_name: string
   title: string
   item_count: number
+  /** Sum of the linked items' word counts; null while any is unmeasured. */
+  read_words?: number | null
 }
 
 export interface AllDigestResultsResponse {

@@ -121,6 +121,11 @@ func (s *Server) handleListFeedItems(w http.ResponseWriter, r *http.Request) {
 		Points        int64  `json:"points"`
 		CommentsCount int64  `json:"comments_count"`
 		CommentUrl    string `json:"comment_url"`
+		// WordCount is the item's stored, measured word count; it is null while
+		// the backfill has not reached the row (see items.word_count). The list
+		// must NOT count words itself: the payload only carries the first 8 KB
+		// of each body, which understates a long article by ~75%.
+		WordCount *int64 `json:"word_count"`
 	}
 	var items []itemPreview
 	var rawItems interface{}
@@ -151,22 +156,78 @@ func (s *Server) handleListFeedItems(w http.ResponseWriter, r *http.Request) {
 	case []store.ListItemsByFeedSortedDateDescRow:
 		items = make([]itemPreview, len(rows))
 		for i, r := range rows {
-			items[i] = itemPreview{r.ID, r.Title, r.Status, r.IsSaved, r.PublishedAt, r.Content, r.ExtractContent, r.ExtractStatus, feed.ExcerptForPreview(r.Content, r.ExtractContent, r.ExtractStatus), r.Points, r.CommentsCount, r.CommentUrl}
+			items[i] = itemPreview{
+				ID:             r.ID,
+				Title:          r.Title,
+				Status:         r.Status,
+				IsSaved:        r.IsSaved,
+				PublishedAt:    r.PublishedAt,
+				Content:        r.Content,
+				ExtractContent: r.ExtractContent,
+				ExtractStatus:  r.ExtractStatus,
+				Excerpt:        feed.ExcerptForPreview(r.Content, r.ExtractContent, r.ExtractStatus),
+				Points:         r.Points,
+				CommentsCount:  r.CommentsCount,
+				CommentUrl:     r.CommentUrl,
+				WordCount:      r.WordCount,
+			}
 		}
 	case []store.ListItemsByFeedSortedDateAscRow:
 		items = make([]itemPreview, len(rows))
 		for i, r := range rows {
-			items[i] = itemPreview{r.ID, r.Title, r.Status, r.IsSaved, r.PublishedAt, r.Content, r.ExtractContent, r.ExtractStatus, feed.ExcerptForPreview(r.Content, r.ExtractContent, r.ExtractStatus), r.Points, r.CommentsCount, r.CommentUrl}
+			items[i] = itemPreview{
+				ID:             r.ID,
+				Title:          r.Title,
+				Status:         r.Status,
+				IsSaved:        r.IsSaved,
+				PublishedAt:    r.PublishedAt,
+				Content:        r.Content,
+				ExtractContent: r.ExtractContent,
+				ExtractStatus:  r.ExtractStatus,
+				Excerpt:        feed.ExcerptForPreview(r.Content, r.ExtractContent, r.ExtractStatus),
+				Points:         r.Points,
+				CommentsCount:  r.CommentsCount,
+				CommentUrl:     r.CommentUrl,
+				WordCount:      r.WordCount,
+			}
 		}
 	case []store.ListItemsByFeedSortedScoreDescRow:
 		items = make([]itemPreview, len(rows))
 		for i, r := range rows {
-			items[i] = itemPreview{r.ID, r.Title, r.Status, r.IsSaved, r.PublishedAt, r.Content, r.ExtractContent, r.ExtractStatus, feed.ExcerptForPreview(r.Content, r.ExtractContent, r.ExtractStatus), r.Points, r.CommentsCount, r.CommentUrl}
+			items[i] = itemPreview{
+				ID:             r.ID,
+				Title:          r.Title,
+				Status:         r.Status,
+				IsSaved:        r.IsSaved,
+				PublishedAt:    r.PublishedAt,
+				Content:        r.Content,
+				ExtractContent: r.ExtractContent,
+				ExtractStatus:  r.ExtractStatus,
+				Excerpt:        feed.ExcerptForPreview(r.Content, r.ExtractContent, r.ExtractStatus),
+				Points:         r.Points,
+				CommentsCount:  r.CommentsCount,
+				CommentUrl:     r.CommentUrl,
+				WordCount:      r.WordCount,
+			}
 		}
 	case []store.ListItemsByFeedSortedScoreAscRow:
 		items = make([]itemPreview, len(rows))
 		for i, r := range rows {
-			items[i] = itemPreview{r.ID, r.Title, r.Status, r.IsSaved, r.PublishedAt, r.Content, r.ExtractContent, r.ExtractStatus, feed.ExcerptForPreview(r.Content, r.ExtractContent, r.ExtractStatus), r.Points, r.CommentsCount, r.CommentUrl}
+			items[i] = itemPreview{
+				ID:             r.ID,
+				Title:          r.Title,
+				Status:         r.Status,
+				IsSaved:        r.IsSaved,
+				PublishedAt:    r.PublishedAt,
+				Content:        r.Content,
+				ExtractContent: r.ExtractContent,
+				ExtractStatus:  r.ExtractStatus,
+				Excerpt:        feed.ExcerptForPreview(r.Content, r.ExtractContent, r.ExtractStatus),
+				Points:         r.Points,
+				CommentsCount:  r.CommentsCount,
+				CommentUrl:     r.CommentUrl,
+				WordCount:      r.WordCount,
+			}
 		}
 	}
 	if err != nil {
@@ -457,6 +518,9 @@ type multiItemRow struct {
 	Excerpt  string `json:"excerpt"`
 	FeedName string `json:"feed_name"`
 	FeedType string `json:"feed_type"`
+	// WordCount is the stored, measured word count behind the row's reading
+	// time; null until the backfill reaches the row.
+	WordCount *int64 `json:"word_count"`
 }
 
 // savedItemRow is a saved item with feed metadata and its display excerpt. The
