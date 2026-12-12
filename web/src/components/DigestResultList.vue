@@ -162,26 +162,25 @@ function onSelect(e: MouseEvent, result: DigestResult) {
         <div v-if="compact" class="flex items-center gap-1.5 h-full min-w-0 px-2 text-sm">
           <CircleDot v-if="result.status === 'unread'" class="size-3 shrink-0 text-accent" />
           <Circle v-else class="size-3 shrink-0 text-muted-foreground/40" />
-          <!-- The reading time is INSIDE the title element — appended running
-               text, not a sibling box, so it shares the title's baseline and
-               cannot drift. See the comment in ItemList.vue. Omitted when the
-               sum is unknown (some linked item is still unmeasured). -->
-          <span data-item-title class="font-semibold truncate shrink-0 max-w-[55%]">{{ resultTitle(result) }}<span
-            v-if="digestReadingTime(result)"
-            data-item-reading-time
-            class="text-xs text-reading"
-          > ({{ digestReadingTime(result) }})</span></span>
+          <!-- Title and reading time side by side; `truncate` on the TITLE only,
+               so the label is never clipped — the title shortens instead. -->
+          <span class="flex items-baseline gap-1 shrink-0 max-w-[55%] min-w-0">
+            <span data-item-title class="font-semibold truncate min-w-0">{{ resultTitle(result) }}</span>
+            <span
+              v-if="digestReadingTime(result)"
+              data-item-reading-time
+              class="shrink-0 text-xs text-reading"
+            >({{ digestReadingTime(result) }})</span>
+          </span>
           <span class="flex-1 min-w-0" />
-          <!-- Fixed width for the same reason as the item rows: the publish time
-               (~12-21px) gives way to the two hover chevrons (38px), and a
-               shrink-to-fit slot would take that difference out of the flexible
-               elements beside it on hover. -->
-          <span class="shrink-0 relative flex items-center justify-end gap-1.5 h-4 min-w-[2.375rem]">
-            <span class="group-hover:hidden flex items-center gap-1.5" data-item-meta>
+          <!-- Both hover states share one grid cell, so the slot is as wide as
+               the wider of them and nothing resizes on hover. See ItemList.vue. -->
+          <span class="shrink-0 relative grid items-center justify-items-end h-4">
+            <span class="col-start-1 row-start-1 flex items-center gap-1.5 group-hover:invisible" data-item-meta>
               <span class="text-[10px] text-muted-foreground/70" data-item-count>{{ result.item_count }} items</span>
               <span class="leading-none text-[10px] text-muted-foreground/70" data-item-time :title="absoluteTime(result.created_at)">{{ relativeTime(result.created_at) }}</span>
             </span>
-            <span class="hidden group-hover:flex items-center gap-0.5" data-mark-actions>
+            <span class="col-start-1 row-start-1 hidden group-hover:flex items-center gap-0.5" data-mark-actions>
               <button
                 class="text-muted-foreground/50 hover:text-accent p-0.5"
                 :title="markRelativeLabel('above')"
@@ -208,25 +207,23 @@ function onSelect(e: MouseEvent, result: DigestResult) {
           <CircleDot v-if="result.status === 'unread'" class="size-3 shrink-0 mt-0.5 text-accent" />
           <Circle v-else class="size-3 shrink-0 mt-0.5 text-muted-foreground/40" />
           <div class="flex-1 min-w-0">
-            <p class="text-sm font-semibold truncate">{{ resultTitle(result) }}<span
-              v-if="digestReadingTime(result)"
-              data-item-reading-time
-              class="text-xs text-reading"
-            > ({{ digestReadingTime(result) }})</span></p>
+            <p class="text-sm font-semibold flex items-baseline gap-1 min-w-0">
+              <span class="truncate min-w-0">{{ resultTitle(result) }}</span>
+              <span
+                v-if="digestReadingTime(result)"
+                data-item-reading-time
+                class="shrink-0 text-xs text-reading"
+              >({{ digestReadingTime(result) }})</span>
+            </p>
             <p class="text-xs text-muted-foreground truncate" data-item-count>{{ result.item_count }} items</p>
           </div>
-          <!-- Top right corner: the publish time gives way to the mark-read
-               chevrons on hover. Every row gets them, whatever its status, so
-               the action is in the same place on every item. Neither chevron
-               marks the row being hovered — only the rows beyond it. Fixed width
-               for the same reason as the item rows: see the comment there. -->
-          <span class="shrink-0 mt-1 relative flex items-center justify-end gap-1.5 h-4 min-w-[2.375rem]">
-            <span
-              class="leading-none text-[10px] text-muted-foreground/70 group-hover:hidden"
-              data-item-time
-              :title="absoluteTime(result.created_at)"
-            >{{ relativeTime(result.created_at) }}</span>
-            <span class="hidden group-hover:flex items-center gap-0.5" data-mark-actions>
+          <!-- Both hover states share one grid cell, so the slot is as wide as
+               the wider of them and nothing resizes on hover. -->
+          <span class="shrink-0 mt-1 relative grid items-center justify-items-end h-4">
+            <span class="col-start-1 row-start-1 flex items-center gap-1.5 group-hover:invisible" data-item-meta>
+              <span class="leading-none text-[10px] text-muted-foreground/70" data-item-time :title="absoluteTime(result.created_at)">{{ relativeTime(result.created_at) }}</span>
+            </span>
+            <span class="col-start-1 row-start-1 hidden group-hover:flex items-center gap-0.5" data-mark-actions>
               <button
                 class="text-muted-foreground/50 hover:text-accent p-0.5"
                 :title="markRelativeLabel('above')"

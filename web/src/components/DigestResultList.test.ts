@@ -272,8 +272,14 @@ describe('DigestResultList compact rows (stacked layout)', () => {
 
     expect(title.exists()).toBe(true)
     expect(row.find('[data-item-count]').text()).toContain('items')
-    // Same parent + flex row is the DOM-level encoding of "one line".
-    expect(title.element.parentElement).toBe(cluster.parentElement)
+    // Same parent + flex row is the DOM-level encoding of "one line". The title
+    // now sits inside a title+reading-time wrapper, so compare the box the line
+    // holds against the cluster's parent.
+    let box: Element = title.element
+    while (box.parentElement && box.parentElement !== cluster.parentElement) {
+      box = box.parentElement
+    }
+    expect(box.parentElement).toBe(cluster.parentElement)
     expect(cluster.parentElement!.className).toContain('flex')
     expect(cluster.parentElement!.className).toContain('items-center')
   })
@@ -384,7 +390,9 @@ describe('DigestResultList mark read above/below hover actions', () => {
 
     // Hovering only hides the time with CSS; it stays in the DOM so the
     // relative time is still announced and the absolute time stays available.
-    expect(time.classes()).toContain('group-hover:hidden')
+    // `invisible` keeps its box, so the slot's width — and the title beside it —
+    // does not change on hover.
+    expect(time.element.closest('[data-item-meta]')!.className).toContain('group-hover:invisible')
     expect(actions.classes()).toContain('hidden')
     expect(actions.classes()).toContain('group-hover:flex')
   })

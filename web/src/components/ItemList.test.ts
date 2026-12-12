@@ -709,12 +709,18 @@ describe('ItemList compact rows (stacked layout)', () => {
 
     expect(title.exists()).toBe(true)
     expect(excerpt.exists()).toBe(true)
-    // jsdom has no layout engine, so shared parentage with both nodes flex
-    // siblings is the assertion that actually encodes "on one line" — the
-    // regression this guards against is the excerpt wrapping to its own row.
-    expect(title.element.parentElement).toBe(excerpt.element.parentElement)
-    expect(title.element.parentElement!.className).toContain('flex')
-    expect(title.element.parentElement!.className).toContain('items-center')
+    // The title now sits inside a title+reading-time wrapper, so "same line"
+    // means that WRAPPER and the excerpt are siblings on the row's flex line —
+    // the regression to guard against is still the excerpt wrapping to its own
+    // row. Walk up from the title to the box the line actually holds.
+    let box: Element = title.element
+    while (box.parentElement && box.parentElement !== excerpt.element.parentElement) {
+      box = box.parentElement
+    }
+    // The title block sits on the same flex line as the excerpt.
+    expect(box.parentElement).toBe(excerpt.element.parentElement)
+    expect(box.parentElement!.className).toContain('flex')
+    expect(box.parentElement!.className).toContain('items-center')
   })
 
   it('keeps the feed name inline in a multi-feed view (source-label rule)', async () => {
@@ -732,7 +738,12 @@ describe('ItemList compact rows (stacked layout)', () => {
     expect(rowText).toContain('Hacker News')
     expect(rowText).toContain('From a feed')
     // Still one line: the feed label sits in the same flex line as the title.
-    expect(title.element.parentElement!.textContent).toContain('Hacker News')
+    // The title is now inside a title+reading-time wrapper, so walk up to the
+    // box the line itself holds before comparing parents.
+    let box: Element = title.element
+    const line = box.parentElement!.parentElement!
+    while (box.parentElement && box.parentElement !== line) box = box.parentElement
+    expect(line.textContent).toContain('Hacker News')
   })
 
   it('keeps the publish time and the hover mark-above/below actions', () => {
@@ -778,9 +789,17 @@ describe('ItemList compact rows (stacked layout)', () => {
 
     // Hovering only hides the cluster with CSS; score, comments and time stay
     // in the DOM, so the tooltips and the absolute time remain available.
-    expect(meta.classes()).toContain('group-hover:hidden')
+    // `invisible`, not `hidden`: the cluster keeps its box so the slot's width
+    // does not change, which is what stops the row (and the title beside it)
+    // from reflowing on hover.
+    expect(meta.classes()).toContain('group-hover:invisible')
+    expect(meta.classes()).not.toContain('group-hover:hidden')
     expect(actions.classes()).toContain('hidden')
     expect(actions.classes()).toContain('group-hover:flex')
+    // Both states occupy the same grid cell, so the cell is as wide as the
+    // wider of them and nothing resizes on hover.
+    expect(meta.classes()).toContain('col-start-1')
+    expect(actions.classes()).toContain('col-start-1')
     expect(meta.find('[data-item-time]').attributes('title')).toBeTruthy()
   })
 
@@ -998,10 +1017,26 @@ describe('middle pane header counts', () => {
 // against it. jsdom does no layout, so the contract is element count + shape.
 describe('ItemList merged status+saved mark', () => {
   // Everything in the row's first line that precedes the title = the mark chain.
+  // The title may sit inside a title+reading-time wrapper rather than directly
+  // on that line, so walk up until the container whose parent also holds the
+  // excerpt (or the row itself), then take the siblings before it.
   function leadingMarks(row: Element): Element[] {
     const title = row.querySelector('[data-item-title]') ?? row.querySelector('p')
-    const siblings = Array.from(title!.parentElement!.children)
-    return siblings.slice(0, siblings.indexOf(title!))
+    if (!title) return []
+    // Walk up from the title until the parent is a line holding MORE than just
+    // the title block — that is the row's text line, and everything before the
+    // title block on it is the mark chain. The title may sit directly on the
+    // line (compact) or inside a title+reading-time wrapper (two-line).
+    let box: Element = title
+    while (box.parentElement && box.parentElement !== row
+           && box.parentElement.children.length < 2) {
+      box = box.parentElement
+    }
+    let line = box.parentElement ?? row
+    if (line === row) line = row.querySelector('div') ?? row
+    const kids = Array.from(line.children)
+    const i = kids.findIndex(k => k === box || k.contains(title))
+    return i > 0 ? kids.slice(0, i) : []
   }
 
   for (const compact of [true, false]) {
@@ -1088,12 +1123,9 @@ describe('ItemList reading time', () => {
     })
   }
 
-  it('appends the label INSIDE the title element, not as a sibling box', () => {
-    // This is the invariant the user asked for: running text appended to the
-    // headline. As a flex sibling the label was its own box on the row's line,
-    // which is what let it sit a pixel off and read as a separate column. Inside
-    // the title element it shares the title's text flow, line box and baseline
-    // by construction — there is no alignment left to get wrong.
+  it('appends the label INSIDE the title block, after the title text', () => {
+    // Running text appended to the headline, but as a separate box inside the
+    // title's wrapper so the TITLE can truncate without eating the label.
     for (const compact of [false, true]) {
       const { wrapper } = mountList({
         compact,
@@ -1101,11 +1133,15 @@ describe('ItemList reading time', () => {
       })
       const row = resultRows(wrapper)[0]
       const label = row.find('[data-item-reading-time]')
-      const title = compact ? row.find('[data-item-title]') : row.find('p.font-semibold')
-      expect(title.element.contains(label.element)).toBe(true)
-      expect(label.element.parentElement).toBe(title.element)
-      // And the title's own text still reads as the title plus the label.
-      expect(title.text()).toMatch(/^Inline \(3m\)$/)
+      const block = compact ? row.find('[data-item-title]').element.parentElement!
+                            : row.find('p.font-semibold').element
+      expect(block.contains(label.element)).toBe(true)
+      // Truncation lives on the TITLE text only, never on the block that also
+      // holds the label — otherwise a long title ellipsises the label away.
+      const textEl = block.querySelector('[data-item-title]') ?? block.querySelector('span')!
+      expect(textEl.className).toContain('truncate')
+      expect(label.classes()).not.toContain('truncate')
+      expect(label.text().trim()).toBe('(3m)')
     }
   })
 
@@ -1118,32 +1154,34 @@ describe('ItemList reading time', () => {
     expect(line.className).toContain('items-baseline')
   })
 
-  it('reserves a fixed width for the hover actions slot', () => {
-    // The publish time (~12-21px) gives way to the two chevrons (38px) on hover.
-    // While that slot was shrink-to-fit, the difference was taken out of the
-    // `flex-1` title, so the title and the reading-time label jumped sideways
-    // (~42px) on every hover. Worst observed delta: 42px. A fixed min-width
-    // removes the cause instead of animating it.
+  it('stacks the hover states in one grid cell so nothing resizes', () => {
+    // `min-w-*` was not enough: a minimum only holds the slot open when BOTH
+    // states are narrower than it, and the score/comments cluster is not. Both
+    // states now share one grid cell, so the slot is as wide as the wider of
+    // them and the title beside it cannot reflow on hover.
     const { wrapper } = mountList({
       compact: false,
       items: [makeItem({ id: 1, title: 'Hover', word_count: 600 })],
     })
-    const slot = resultRows(wrapper)[0].find('[data-item-time]').element.parentElement!
-    expect(slot.className).toContain('min-w-[2.375rem]')
+    const row = resultRows(wrapper)[0]
+    const slot = row.find('[data-item-meta]').element.parentElement!
+    expect(slot.className).toContain('grid')
+    expect(row.find('[data-item-meta]').classes()).toContain('col-start-1')
   })
 
   it('keeps the title and excerpt adjacent in the compact row', () => {
-    // The excerpt must stay beside the title even with the label between them;
-    // this is the invariant the "same line" test asserts, re-checked here so a
-    // label inserted in the wrong place fails loudly.
+    // The excerpt must stay beside the TITLE BLOCK (title + reading time) even
+    // though the block is now a wrapper: the label lives inside the block, not
+    // on the line beside it, so the excerpt still starts right after the title.
     const { wrapper } = mountList({
       compact: true,
       items: [makeItem({ id: 1, title: 'Titled', content: '<p>body</p>', word_count: 400 })],
     })
     const row = resultRows(wrapper)[0]
-    const title = row.find('[data-item-title]')
+    const block = row.find('[data-item-title]').element.parentElement!
     const excerpt = row.find('[data-item-excerpt]')
-    expect(title.element.parentElement).toBe(excerpt.element.parentElement)
+    expect(block.parentElement).toBe(excerpt.element.parentElement)
+    expect(block.nextElementSibling).toBe(excerpt.element)
   })
 
   it('carries the reading time in the row accessible name', () => {

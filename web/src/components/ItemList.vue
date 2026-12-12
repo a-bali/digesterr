@@ -443,34 +443,36 @@ async function markBelowRead(item: any) {
           v-if="feedStore.isMultiView && feedNameFor(item)"
           class="text-[10px] text-accent/70 shrink-0 max-w-[7rem] truncate"
         >{{ feedNameFor(item) }}</span>
-        <!-- The reading time is INSIDE the title element, not a sibling: appended
-             to the headline as running text so it flows with the title and shares
-             its baseline by construction (an inline span in a text flow cannot
-             drift). A sibling would be a separate box on the flex line, which is
-             what made it read as its own column and sit a pixel low.
-             Smaller than the title (`text-xs` = 12px against 14px) and tinted with
-             --reading, which is the only thing separating it from the title.
+        <!-- Title and reading time side by side INSIDE the title block:
+             `truncate` is on the TITLE text only, so a long title is ellipsised
+             and the label is never clipped — the title gives up the space, which
+             is the whole point of a fixed-width annotation. `items-baseline`
+             puts the smaller label on the title's baseline exactly, which is the
+             one alignment that needs no guesswork between two text boxes (the
+             earlier attempts nudged it with self-end/leading-none and landed a
+             pixel off).
              Rendered only when the item HAS a measured count: readingTime()
              returns '' for null (not measured) and for 0 (nothing to read). -->
-        <span data-item-title class="font-semibold truncate shrink-0 max-w-[55%]">{{ decodeHTMLEntities(item.title) }}<span
-          v-if="readingTime(item.word_count)"
-          data-item-reading-time
-          class="text-xs text-reading"
-          :title="readingTimeTitle(item.word_count)"
-          aria-hidden="true"
-        > ({{ readingTime(item.word_count) }})</span></span>
+        <span class="flex items-baseline gap-1 min-w-0 shrink-0 max-w-[55%]">
+          <span data-item-title class="font-semibold truncate min-w-0">{{ decodeHTMLEntities(item.title) }}</span>
+          <span
+            v-if="readingTime(item.word_count)"
+            data-item-reading-time
+            class="shrink-0 text-xs text-reading"
+            :title="readingTimeTitle(item.word_count)"
+            aria-hidden="true"
+          >({{ readingTime(item.word_count) }})</span>
+        </span>
         <!-- The server flattens the bodies into `excerpt`; the client fallback
              covers a row holding a FULL item (opening one merges the fetched
              item into the list, and the detail response carries no excerpt). -->
         <span data-item-excerpt class="text-xs text-muted-foreground/70 truncate flex-1 min-w-0">{{ item.excerpt ?? stripContent(item.extract_status === 'done' ? item.extract_content : item.content) }}</span>
         <!-- Score, comments and the publish time form one cluster on the right;
-             on hover the whole cluster gives way to the two chevrons, so the
-             meta does not fight the action for the same pixels. Fixed width for
-             the same reason as the two-line row: the cluster is 38-59px and the
-             chevron pair 38px, so a shrink-to-fit slot resized the elements
-             beside it on hover. -->
-        <span class="shrink-0 relative flex items-center justify-end gap-1.5 h-4 min-w-[2.375rem]">
-          <span class="group-hover:hidden flex items-center gap-1.5" data-item-meta>
+             on hover the whole cluster gives way to the two chevrons. Both states
+             share ONE grid cell so the slot is as wide as the wider of them and
+             nothing resizes on hover — see the note on the two-line row. -->
+        <span class="shrink-0 relative grid items-center justify-items-end h-4">
+          <span class="col-start-1 row-start-1 flex items-center gap-1.5 group-hover:invisible" data-item-meta>
             <Tooltip v-if="item.points > 0">
               <template #trigger>
                 <span class="flex items-center gap-0.5 text-[10px]" :style="accentStyle(item.points, scale.points_max)" data-item-score>
@@ -493,7 +495,7 @@ async function markBelowRead(item: any) {
               :title="absoluteTime(item.published_at)"
             >{{ relativeTime(item.published_at) }}</span>
           </span>
-          <span v-if="!props.showingSaved" class="hidden group-hover:flex items-center gap-0.5" data-mark-actions>
+          <span v-if="!props.showingSaved" class="col-start-1 row-start-1 hidden group-hover:flex items-center gap-0.5" data-mark-actions>
             <button
               class="text-muted-foreground/50 hover:text-accent p-0.5"
               :title="markRelativeLabel('above')"
@@ -533,34 +535,55 @@ async function markBelowRead(item: any) {
           <span v-else-if="item.status === 'digested'" class="text-[10px] leading-none text-muted-foreground/60" title="digested">◐</span>
           <Circle v-else class="size-3 text-muted-foreground/40" />
         </span>
-        <p class="text-sm font-semibold truncate flex-1 min-w-0">{{ decodeHTMLEntities(item.title) }}<span
-          v-if="readingTime(item.word_count)"
-          data-item-reading-time
-          class="text-xs text-reading"
-          :title="readingTimeTitle(item.word_count)"
-          aria-hidden="true"
-        > ({{ readingTime(item.word_count) }})</span></p>
+        <p class="text-sm font-semibold flex-1 min-w-0 flex items-baseline gap-1">
+          <span class="truncate min-w-0">{{ decodeHTMLEntities(item.title) }}</span>
+          <span
+            v-if="readingTime(item.word_count)"
+            data-item-reading-time
+            class="shrink-0 text-xs text-reading"
+            :title="readingTimeTitle(item.word_count)"
+            aria-hidden="true"
+          >({{ readingTime(item.word_count) }})</span>
+        </p>
         <!-- Top right corner: the publish time gives way to the mark-read
              chevrons on hover. Every row gets them, whatever its status, so
              the action is in the same place on every item. Neither chevron
              marks the row being hovered — only the rows beyond it.
 
-             The slot is a FIXED minimum width (`min-w-[2.375rem]` = the two
-             chevrons: 2×18px + a 2px gap) because the swap changes its content
-             width — the publish time is ~12-21px, the chevron pair is 38px. As a
-             plain shrink-to-fit span inside the row's flex line, that difference
-             came out of the `flex-1` title, so every row's title and reading-time
-             label jumped sideways on hover. Reserving the wider of the two
-             removes the cause instead of animating it. Sideways jumps are
-             reported for the 3-pane list; the stacked list is immune only because
-             a `flex-1` spacer sits between the label and this slot. -->
-        <span class="shrink-0 mt-1 relative flex items-center justify-end gap-1.5 h-4 min-w-[2.375rem]">
-          <span
-            class="leading-none text-[10px] text-muted-foreground/70 group-hover:hidden"
-            data-item-time
-            :title="absoluteTime(item.published_at)"
-          >{{ relativeTime(item.published_at) }}</span>
-          <span v-if="!props.showingSaved" class="hidden group-hover:flex items-center gap-0.5" data-mark-actions>
+             BOTH states share one grid cell, so the slot is always as wide as
+             the wider of the two and NOTHING resizes on hover. This is the
+             third attempt at this: a `min-w-*` was not enough, because a
+             minimum only holds the slot open when BOTH states are narrower than
+             it — the publish time is 15-21px but the score/comments cluster
+             beside it is wider, so the slot still grew and took the width from
+             the `flex-1` title (measured: the title grew 42px on hover, moving
+             the whole headline). Stacking the two states in one grid cell
+             makes the slot's width the max of them by construction. -->
+        <span class="shrink-0 mt-1 relative grid items-center justify-items-end h-4">
+          <span class="col-start-1 row-start-1 flex items-center gap-1.5 group-hover:invisible" data-item-meta>
+            <Tooltip v-if="item.points > 0">
+              <template #trigger>
+                <span class="flex items-center gap-0.5 text-[10px]" :style="accentStyle(item.points, scale.points_max)" data-item-score>
+                  <ArrowUp class="size-3" /> {{ item.points }}
+                </span>
+              </template>
+              {{ pointsTitle(item.points) }}
+            </Tooltip>
+            <Tooltip v-if="item.comments_count > 0 || item.comment_url">
+              <template #trigger>
+                <span class="flex items-center gap-0.5 text-[10px]" :style="item.comments_count > 0 ? accentStyle(item.comments_count, scale.comments_max) : undefined" :class="item.comments_count > 0 ? '' : 'text-accent/30'" data-item-comments>
+                  <MessageSquare class="size-3" /> <template v-if="item.comments_count > 0">{{ item.comments_count }}</template>
+                </span>
+              </template>
+              <template v-if="item.comments_count > 0">{{ commentsTitle(item.comments_count) }}</template>
+            </Tooltip>
+            <span
+              class="leading-none text-[10px] text-muted-foreground/70"
+              data-item-time
+              :title="absoluteTime(item.published_at)"
+            >{{ relativeTime(item.published_at) }}</span>
+          </span>
+          <span v-if="!props.showingSaved" class="col-start-1 row-start-1 hidden group-hover:flex items-center gap-0.5" data-mark-actions>
             <button
               class="text-muted-foreground/50 hover:text-accent p-0.5"
               :title="markRelativeLabel('above')"
